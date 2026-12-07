@@ -43,23 +43,26 @@ SITE = {"minimum_training_minutes": 60, "training_wait_days": 30}
 SCRIPT_TSV = os.path.join(os.path.dirname(__file__), "..", "recording", "script.tsv")
 
 
-# The site's encryption (quenya-voices src/storage.js): "QVE1", a 12-byte IV, then AES-256-GCM ciphertext and tag.
-# Metadata is sealed the same way into the object's one metadata value, "sealed" (base64).
-MAGIC = b"QVE1"
+# The site's encryption (quenya-voices src/storage.js): "QVE2", a 12-byte IV, then AES-256-GCM ciphertext and tag.
+# Metadata is sealed the same way into the object's one metadata value, "sealed" (base64). Each is sealed together
+# with the object's name ("object:<name>" or "metadata:<name>" as additional data), so an object that was moved or
+# copied to another name inside the storage does not open.
+MAGIC = b"QVE2"
 OVERHEAD = len(MAGIC) + 12 + 16
 
 
-def seal(key, data):
+def seal(key, data, kind, name):
+    """kind: "object" or "metadata"; name: the object's name in the storage."""
     from cryptography.hazmat.primitives.ciphers.aead import AESGCM
     iv = os.urandom(12)
-    return MAGIC + iv + AESGCM(key).encrypt(iv, data, None)
+    return MAGIC + iv + AESGCM(key).encrypt(iv, data, f"{kind}:{name}".encode())
 
 
-def unseal(key, data):
+def unseal(key, data, kind, name):
     from cryptography.hazmat.primitives.ciphers.aead import AESGCM
     if not data.startswith(MAGIC) or len(data) < OVERHEAD:
         raise ValueError("not an object encrypted by the site")
-    return AESGCM(key).decrypt(data[4:16], data[16:], None)
+    return AESGCM(key).decrypt(data[4:16], data[16:], f"{kind}:{name}".encode())
 
 
 def storage_key(text):
@@ -92,7 +95,7 @@ class Bucket:
         return found
 
     def read(self, key):
-        return unseal(self.key, self.client.get_object(Bucket=self.name, Key=key)["Body"].read())
+        return unseal(self.key, self.client.get_object(Bucket=self.name, Key=key)["Body"].read(), "object", key)
 
     def read_json(self, key):
         try:
@@ -102,11 +105,11 @@ class Bucket:
 
     def metadata(self, key):
         sealed = self.client.head_object(Bucket=self.name, Key=key).get("Metadata", {}).get("sealed")
-        return json.loads(unseal(self.key, base64.b64decode(sealed))) if sealed else {}
+        return json.loads(unseal(self.key, base64.b64decode(sealed), "metadata", key)) if sealed else {}
 
     def write(self, key, data, content_type):
-        sealed = base64.b64encode(seal(self.key, b"{}")).decode()
-        self.client.put_object(Bucket=self.name, Key=key, Body=seal(self.key, data),
+        sealed = base64.b64encode(seal(self.key, b"{}", "metadata", key)).decode()
+        self.client.put_object(Bucket=self.name, Key=key, Body=seal(self.key, data, "object", key),
                                ContentType="application/octet-stream", Metadata={"sealed": sealed})
 
 

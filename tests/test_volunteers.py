@@ -51,10 +51,10 @@ KEY = bytes([9] * 32)
 
 def bucket_with(objects):
     """Stores the objects encrypted, the way the site stores them."""
-    def sealed_meta(meta):
-        return {"sealed": base64.b64encode(volunteers.seal(KEY, json.dumps(meta).encode())).decode()}
-    encoded = {key: (volunteers.seal(KEY, json.dumps(value).encode() if isinstance(value, dict) else value),
-                     sealed_meta(meta))
+    def sealed_meta(key, meta):
+        return {"sealed": base64.b64encode(volunteers.seal(KEY, json.dumps(meta).encode(), "metadata", key)).decode()}
+    encoded = {key: (volunteers.seal(KEY, json.dumps(value).encode() if isinstance(value, dict) else value, "object", key),
+                     sealed_meta(key, meta))
                for key, (value, meta) in objects.items()}
     return volunteers.Bucket("test", FakeClient(encoded), KEY)
 
@@ -62,18 +62,25 @@ def bucket_with(objects):
 class EncryptionTest(unittest.TestCase):
 
     def test_reads_what_the_site_encrypted(self):
-        # made by quenya-voices src/storage.js seal(), with the key of 32 bytes of 9
-        body = base64.b64decode("UVZFMSP5bceZ1bR0xnCsPnHpPrrty/ELcz6magHDi2mdgSM0SumXN0mt")
-        meta = base64.b64decode("UVZFMSfqug6N9HQQCy+mMjXT/Vjs6HXIMQgCQmQbFgZ3G47FCMdDaLQA6/HixnhE6lpgtWq2+fIrrp/3wmiMkQ==")
-        self.assertEqual(volunteers.unseal(KEY, body).decode(), "Elen síla")
-        self.assertEqual(json.loads(volunteers.unseal(KEY, meta)), {"seconds": "3.25", "name": "Ána"})
+        # made by quenya-voices src/storage.js seal(), with the key of 32 bytes of 9, for this object name
+        name = "recordings/0123456789abcdef/r1/s01_001.wav"
+        body = base64.b64decode("UVZFMiZQbUucNBPFpo0fDKLS6R2MsPHNE8+6DbFLUNzFU8DJhM0xUSDM")
+        meta = base64.b64decode("UVZFMoYpNQzfjYKgbIqgaAzrkLZ17jmIvXQmDTPKRB0zIT9NZLecp379kEfjj8XyOn0=")
+        self.assertEqual(volunteers.unseal(KEY, body, "object", name).decode(), "Elen síla")
+        self.assertEqual(json.loads(volunteers.unseal(KEY, meta, "metadata", name)), {"seconds": "3.25"})
+        # an object that was moved or copied to another name inside the storage does not open
+        with self.assertRaises(Exception):
+            volunteers.unseal(KEY, body, "object", "recordings/fedcba9876543210/r1/s01_001.wav")
+        with self.assertRaises(Exception):
+            volunteers.unseal(KEY, body, "metadata", name)
 
     def test_wrong_key_or_plain_data_is_refused(self):
-        sealed = volunteers.seal(KEY, b"data")
+        sealed = volunteers.seal(KEY, b"data", "object", "a/b")
+        self.assertEqual(volunteers.unseal(KEY, sealed, "object", "a/b"), b"data")
         with self.assertRaises(Exception):
-            volunteers.unseal(bytes(32), sealed)
+            volunteers.unseal(bytes(32), sealed, "object", "a/b")
         with self.assertRaises(ValueError):
-            volunteers.unseal(KEY, b"RIFF....plain wav")
+            volunteers.unseal(KEY, b"RIFF....plain wav", "object", "a/b")
 
     def test_key_must_be_32_bytes(self):
         self.assertEqual(volunteers.storage_key(base64.b64encode(KEY).decode()), KEY)
