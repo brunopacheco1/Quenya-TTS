@@ -19,6 +19,37 @@ CORPORA_DIR = os.path.join(REPO_DIR, "Corpora")
 # ISO 639-3 code whose language embedding Quenya borrows
 PROXY_LANGUAGE = "fin"
 
+# Toucan's model files that this code fetches itself, at a fixed version of their repository on Hugging Face
+# and with the SHA-256 of each: such files are loaded with torch.load, which runs what is in them, on the machine
+# that holds the volunteers' recordings. A change to that repository changes nothing here until someone has
+# looked at it. (The files Toucan fetches by itself, the phone recogniser and the speaker encoder are not pinned.)
+TOUCAN_REPO = "Flux9665/ToucanTTS"
+TOUCAN_REVISION = "e0afe0ef703d2178dd7dc74ec298693ddb10e720"  # of 6 November 2024
+TOUCAN_FILES = {
+    "ToucanTTS.pt": "b36d5d79669ef2b36b1edbf6196132ba95c9e6b03c799d679191e259fe561a59",
+    "embedding_gan.pt": "d8e9cdad432cc4ee0301754cce730d000c37b26a4cf3baab21a5c3447b725fc9",
+}
+
+
+def file_sha256(path):
+    import hashlib
+    digest = hashlib.sha256()
+    with open(path, "rb") as f:
+        for block in iter(lambda: f.read(1 << 20), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def toucan_file(name, cache_dir):
+    """Downloads one of TOUCAN_FILES at the fixed version (or takes it from the cache) and checks it. Returns its path."""
+    from huggingface_hub import hf_hub_download
+    path = hf_hub_download(cache_dir=cache_dir, repo_id=TOUCAN_REPO, filename=name, revision=TOUCAN_REVISION)
+    found = file_sha256(path)
+    if found != TOUCAN_FILES[name]:
+        sys.exit(f"{name} of {TOUCAN_REPO} at {TOUCAN_REVISION} has SHA-256 {found}, not the {TOUCAN_FILES[name]} in "
+                 "quenya_tts/toucan.py: not loading it.")
+    return path
+
 
 def setup_toucan(change_dir=False):
     """

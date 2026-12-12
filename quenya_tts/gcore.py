@@ -11,7 +11,20 @@ Every run has a time limit (--max-hours, 6 by default), enforced three times:
 
 The volunteer recordings go straight from the site's storage to the machine and are deleted with it; only the release (artificial
 voice), logs and watermarked samples come back here, plus the checkpoint with --keep-checkpoint (it holds a
-volunteer's voice: keep it on an encrypted disk, never publish it).
+volunteer's voice: keep it on an encrypted disk, never publish it). On the machine, everything the run writes is
+on a disk encrypted with a key that exists only in its memory (see cloud_run.sh). The power-off at the time limit is
+therefore enough to make the recordings unreadable, even if this computer goes away and the machine is not deleted
+until `cleanup`. --watchdog is optional: it only saves the cost of a stopped machine, and it puts a Gcore API key on
+a machine that runs downloaded software, so give it a key with the fewest rights Gcore allows and an expiry date
+within a day.
+
+The storage keys reach the machine only for the download: the run is two SSH sessions, and only the first, which
+fetches the recordings with a few pinned packages, is given them. The second installs the large, unpinned
+requirements and trains; by then no process on the machine holds the keys, and the user the run works as can no
+longer become root. Use a read-only key pair of the
+storage if Gcore gives you one: the download only reads. The machine trains with the commit this checkout is at
+(git rev-parse HEAD), so push it first; uncommitted changes are not used. Its SSH host key is made here for each
+run and given to it at creation, so the connection is checked from the first time, not trusted on first use.
 
     pip install gcore
     export GCORE_API_KEY=...  GCORE_CLOUD_PROJECT_ID=...  GCORE_CLOUD_REGION_ID=...   # an EU region
@@ -25,6 +38,7 @@ volunteer's voice: keep it on an encrypted disk, never publish it).
 import argparse
 import base64
 import datetime
+import json
 import os
 import shlex
 import signal
@@ -45,6 +59,7 @@ API = "https://api.gcore.com"
 STORAGE_SETTINGS = ("STORAGE_ENDPOINT", "STORAGE_REGION", "STORAGE_ACCESS_KEY_ID", "STORAGE_SECRET_ACCESS_KEY",
                     "STORAGE_KEY")
 RUN_SCRIPT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "cloud_run.sh")
+REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
 # The Privacy Notice promises volunteers that their recordings stay in the European Union: the script refuses
@@ -83,13 +98,58 @@ def pick_image(images):
     return max(ubuntu, key=lambda image: (image.os_version or "", image.created_at)).id
 
 
-def boot_script(max_hours):
+def user_data(max_hours, host_private_key, host_public_key):
     """
-    cloud-init user data that powers the machine off at the time limit, from the moment it boots: the last line
-    of defence if this computer goes away before it can delete the machine. Needs no key.
+    cloud-init user data (a #cloud-config document) that:
+    - powers the machine off at the time limit, from the moment it boots: the last line of defence if this computer
+      goes away before it can delete the machine. Needs no key. After the power-off the run's encrypted disk cannot
+      be read any more;
+    - replaces the machine's SSH host keys with the given ed25519 pair, made on this computer for this run, so that
+      the first connection can already be checked.
+    JSON strings are valid YAML, so json.dumps quotes the values safely.
     """
     minutes = int(max_hours * 60)
-    return f"#!/bin/sh\nshutdown -P +{minutes} 'Quenya-TTS: time limit reached'\n"
+    private = "".join(f"    {line}\n" for line in host_private_key.strip().splitlines())
+    power_off = ["shutdown", "-P", f"+{minutes}", "Quenya-TTS: time limit reached"]
+    return ("#cloud-config\n"
+            "runcmd:\n"
+            f"  - {json.dumps(power_off)}\n"
+            "ssh_deletekeys: true\n"
+            "ssh_genkeytypes: []\n"
+            "ssh_keys:\n"
+            "  ed25519_private: |\n"
+            f"{private}"
+            f"  ed25519_public: {json.dumps(host_public_key.strip())}\n")
+
+
+def make_host_key(folder):
+    """Makes a new ed25519 key pair for the machine's SSH server, in folder. Returns (private key, public key)."""
+    path = os.path.join(folder, "host_ed25519")
+    subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "quenya-tts-machine", "-f", path],
+                   check=True, stdin=subprocess.DEVNULL)
+    with open(path, encoding="ascii") as private, open(path + ".pub", encoding="ascii") as public:
+        return private.read(), public.read().strip()
+
+
+def known_hosts_line(ip, host_public_key):
+    """The known_hosts line that makes ssh accept the machine at ip with this host key, and no other."""
+    key_type, key = host_public_key.split()[:2]
+    return f"{ip} {key_type} {key}\n"
+
+
+def local_commit(repo=REPO_ROOT):
+    """The commit this checkout is at: the machine trains with exactly that code. Warns about uncommitted changes."""
+    try:
+        commit = subprocess.run(["git", "-C", repo, "rev-parse", "HEAD"], check=True, capture_output=True,
+                                text=True).stdout.strip()
+        changes = subprocess.run(["git", "-C", repo, "status", "--porcelain", "--untracked-files=no"], check=True,
+                                 capture_output=True, text=True).stdout.strip()
+    except (OSError, subprocess.CalledProcessError) as err:
+        sys.exit(f"Could not read the commit of {repo} (is it a git checkout?): {err}")
+    if changes:
+        print(f"Warning: uncommitted changes in {repo} are not used; the machine trains with {commit}.",
+              file=sys.stderr)
+    return commit
 
 
 def watchdog_script(api_key, project_id, region_id, cluster_id, seconds):
@@ -120,9 +180,11 @@ def left_over(clusters):
 class Machine:
     """One GPU machine for one run. Use as a context manager: leaving it deletes the machine, however it is left."""
 
-    def __init__(self, client, flavor, image, ssh_key_name, max_hours, user="ubuntu", disk_gb=200):
+    def __init__(self, client, flavor, image, ssh_key_name, max_hours, host_key, user="ubuntu", disk_gb=200):
+        """host_key: the (private, public) SSH host key pair the machine is to use, from make_host_key."""
         self.client, self.flavor, self.image = client, flavor, image
         self.ssh_key_name, self.max_hours, self.user, self.disk_gb = ssh_key_name, max_hours, user, disk_gb
+        self.host_key = host_key
         self.cluster_id = None
         self.ip = None
 
@@ -136,7 +198,7 @@ class Machine:
                 "volumes": [{"source": "image", "image_id": self.image, "boot_index": 0, "name": f"{name}-boot",
                              "size": self.disk_gb, "type": "ssd_hiiops", "delete_on_termination": True}],
                 "credentials": {"ssh_key_name": self.ssh_key_name},
-                "user_data": base64.b64encode(boot_script(self.max_hours).encode()).decode(),
+                "user_data": base64.b64encode(user_data(self.max_hours, *self.host_key).encode()).decode(),
             })
         task = None
         try:
@@ -179,18 +241,49 @@ class Machine:
             raise
 
 
+def ssh_options(known_hosts):
+    """
+    Options for ssh and scp: only the host key in known_hosts (the one this run made) is accepted, never a key
+    seen for the first time, and the user's own known_hosts files are not used.
+    """
+    return ["-o", "StrictHostKeyChecking=yes", "-o", f"UserKnownHostsFile={known_hosts}",
+            "-o", "GlobalKnownHostsFile=/dev/null", "-o", "ServerAliveInterval=30", "-o", "ConnectTimeout=15"]
+
+
 def ssh_command(user, ip, known_hosts, *remote):
-    return ["ssh", "-o", "StrictHostKeyChecking=accept-new", "-o", f"UserKnownHostsFile={known_hosts}",
-            "-o", "ServerAliveInterval=30", "-o", "ConnectTimeout=15", f"{user}@{ip}", *remote]
+    return ["ssh", *ssh_options(known_hosts), f"{user}@{ip}", *remote]
 
 
 def wait_for_ssh(user, ip, known_hosts, timeout=900):
     end = time.time() + timeout
+    error = ""
     while time.time() < end:
-        if subprocess.run(ssh_command(user, ip, known_hosts, "true"), capture_output=True).returncode == 0:
+        result = subprocess.run(ssh_command(user, ip, known_hosts, "true"), capture_output=True, text=True)
+        if result.returncode == 0:
             return
+        error = result.stderr.strip()
         time.sleep(10)
-    raise TimeoutError(f"no SSH connection to {ip} after {timeout // 60} min (does the security group allow port 22?)")
+    raise TimeoutError(f"no SSH connection to {ip} after {timeout // 60} min (does the security group allow port 22? "
+                       f"A host key error means the machine did not take this run's host key.) Last error: {error}")
+
+
+def phases(settings, storage):
+    """
+    The two sessions of a run, in order, as [(name, settings)]: only "fetch" is given the storage keys. "train",
+    which installs and runs software that is not pinned, gets none of them.
+    """
+    return [("fetch", {"PHASE": "fetch", **settings, **storage}), ("train", {"PHASE": "train", **settings})]
+
+
+def write_run_start(output, now=None):
+    """
+    Notes in the run's folder when the run started, in UTC (run.json): quenya_tts.volunteers --runs compares it
+    with the times volunteers left, on whatever computer and in whatever time zone it is run later.
+    """
+    os.makedirs(output, exist_ok=True)
+    now = now or datetime.datetime.now(datetime.timezone.utc)
+    with open(os.path.join(output, "run.json"), "w", encoding="utf8") as f:
+        json.dump({"started_at": now.astimezone(datetime.timezone.utc).isoformat(timespec="seconds")}, f)
 
 
 def stay_awake():
@@ -203,6 +296,12 @@ def train(args, client):
     for name in STORAGE_SETTINGS:
         if not os.environ.get(name):
             sys.exit(f"Set {name} (the recording site's storage settings, see the quenya-voices README).")
+    commit = local_commit()
+    # the run ends with a release, which is refused without the licence's text: better to know before paying
+    from quenya_tts.publish import licence_problem
+    problem = licence_problem()
+    if problem:
+        sys.exit(f"No machine was created: {problem}. The run ends with a release, which would be refused.")
     region = client.cloud.regions.get(client.cloud_region_id)
     if not in_eu(region.country):
         sys.exit(f"{region.display_name} ({region.country}) is outside the European Union: volunteer recordings "
@@ -216,47 +315,64 @@ def train(args, client):
     started = time.time()
     deadline = started + args.max_hours * 3600
     output = os.path.join(os.path.expanduser(args.output), datetime.datetime.now().strftime("%Y%m%d-%H%M%S"))
+    write_run_start(output)
     stay_awake()
     # Stopping this script (Ctrl-C, closing the terminal, kill) must still delete the machine.
     for sig in (signal.SIGTERM, signal.SIGHUP):
         signal.signal(sig, lambda *_: sys.exit("Stopped."))
 
-    with tempfile.TemporaryDirectory() as tmp, Machine(client, flavor, image, args.ssh_key_name, args.max_hours,
-                                                      args.user) as machine:
-        known_hosts = os.path.join(tmp, "known_hosts")
-        wait_for_ssh(args.user, machine.ip, known_hosts)
-        if args.watchdog:
-            key = os.environ.get("GCORE_WATCHDOG_API_KEY")
-            if not key:
-                sys.exit("--watchdog needs GCORE_WATCHDOG_API_KEY (a second API key with an expiry date).")
-            subprocess.run(ssh_command(args.user, machine.ip, known_hosts, "sh"), check=True, text=True,
-                           input=watchdog_script(key, client.cloud_project_id, client.cloud_region_id,
-                                                 machine.cluster_id, deadline - time.time()))
-        remaining = deadline - time.time()
-        settings = {
-            "BRANCH": args.branch, "STEPS": args.steps, "BATCH_SIZE": args.batch_size,
-            "TRAIN_SECONDS": max(60, int(remaining - (SETUP_MINUTES + WRAP_UP_MINUTES) * 60)),
-            "KEEP_CHECKPOINT": int(args.keep_checkpoint),
-            **{name: os.environ[name] for name in STORAGE_SETTINGS},
-        }
-        with open(RUN_SCRIPT, encoding="utf8") as f:
-            script = run_input(f.read(), settings)
-        try:
-            # the script arrives on stdin, so the storage keys are never in a file or on a command line on the machine
-            result = subprocess.run(ssh_command(args.user, machine.ip, known_hosts, "bash", "-s"), text=True,
-                                    input=script, timeout=max(60, deadline - time.time() - WRAP_UP_MINUTES * 60 / 2))
-            ok = result.returncode == 0
-        except subprocess.TimeoutExpired:
-            print("Time limit reached: stopping the run.", file=sys.stderr)
-            ok = False
-        os.makedirs(output, exist_ok=True)
-        subprocess.run(["scp", "-r", "-q", "-o", "StrictHostKeyChecking=accept-new",
-                        "-o", f"UserKnownHostsFile={known_hosts}", f"{args.user}@{machine.ip}:run/out/.", output],
-                       timeout=WRAP_UP_MINUTES * 60 / 2)
+    with tempfile.TemporaryDirectory() as tmp:
+        host_key = make_host_key(tmp)
+        with Machine(client, flavor, image, args.ssh_key_name, args.max_hours, host_key, args.user) as machine:
+            ok = run_on(machine, args, client, deadline, output, tmp, commit)
     hours = (time.time() - started) / 3600
     print(f"{'Done' if ok else 'The run failed'} after {hours:.1f} h; results in {output}")
     if not ok:
         sys.exit(1)
+
+
+def run_on(machine, args, client, deadline, output, tmp, commit):
+    """Runs cloud_run.sh on the machine and copies the results back. Returns whether the run worked."""
+    known_hosts = os.path.join(tmp, "known_hosts")
+    with open(known_hosts, "w", encoding="ascii") as f:
+        f.write(known_hosts_line(machine.ip, machine.host_key[1]))
+    wait_for_ssh(args.user, machine.ip, known_hosts)
+    if args.watchdog:
+        key = os.environ.get("GCORE_WATCHDOG_API_KEY")
+        if not key:
+            sys.exit("--watchdog needs GCORE_WATCHDOG_API_KEY (a second API key, with the fewest rights Gcore "
+                     "allows and an expiry date within a day).")
+        subprocess.run(ssh_command(args.user, machine.ip, known_hosts, "sh"), check=True, text=True,
+                       input=watchdog_script(key, client.cloud_project_id, client.cloud_region_id,
+                                             machine.cluster_id, deadline - time.time()))
+    remaining = deadline - time.time()
+    settings = {
+        "BRANCH": args.branch, "COMMIT": commit, "STEPS": args.steps, "BATCH_SIZE": args.batch_size,
+        "TRAIN_SECONDS": max(60, int(remaining - (SETUP_MINUTES + WRAP_UP_MINUTES) * 60)),
+        "KEEP_CHECKPOINT": int(args.keep_checkpoint),
+        "SMALL_GROUP_CONSENT": int(args.small_group_consent),
+        "FOR_MODELS": int(args.for_models),
+    }
+    with open(RUN_SCRIPT, encoding="utf8") as f:
+        script = f.read()
+    ok = True
+    try:
+        for phase, phase_settings in phases(settings, {name: os.environ[name] for name in STORAGE_SETTINGS}):
+            # the script arrives on stdin, so the storage keys are never in a file or on a command line on the
+            # machine; each phase is a session of its own, and the session that trains never has them
+            result = subprocess.run(ssh_command(args.user, machine.ip, known_hosts, "bash", "-s"), text=True,
+                                    input=run_input(script, phase_settings),
+                                    timeout=max(60, deadline - time.time() - WRAP_UP_MINUTES * 60 / 2))
+            if result.returncode != 0:
+                ok = False
+                break
+    except subprocess.TimeoutExpired:
+        print("Time limit reached: stopping the run.", file=sys.stderr)
+        ok = False
+    os.makedirs(output, exist_ok=True)
+    subprocess.run(["scp", "-r", "-q", *ssh_options(known_hosts), f"{args.user}@{machine.ip}:run/out/.", output],
+                   timeout=WRAP_UP_MINUTES * 60 / 2)
+    return ok
 
 
 def flavors(args, client):
@@ -299,11 +415,20 @@ def main():
     run.add_argument("--flavor", help="Gcore flavor name (see the flavors command)")
     run.add_argument("--image", help="Gcore image id (default: the newest Ubuntu image with a GPU driver)")
     run.add_argument("--user", default="ubuntu", help="SSH user of the image")
-    run.add_argument("--branch", default="ToucanTTS", help="Quenya-TTS branch to train with")
+    run.add_argument("--branch", default="ToucanTTS",
+                     help="Quenya-TTS branch to clone; the machine trains with this checkout's commit (push it first)")
+    run.add_argument("--small-group-consent", action="store_true",
+                     help="release although fewer volunteers than the site's minimum are in the model: only when "
+                          "every one of them agreed separately to that (in a test with your own voice only, you)")
+    run.add_argument("--for-models", action="store_true",
+                     help="train only on volunteers who agreed to the publication of the models themselves: for a "
+                          "model whose file is to be published")
     run.add_argument("--keep-checkpoint", action="store_true",
                      help="also copy best.pt back (it holds a volunteer's voice: keep it private)")
     run.add_argument("--watchdog", action="store_true",
-                     help="let the machine delete itself at the time limit (needs GCORE_WATCHDOG_API_KEY)")
+                     help="let the machine also delete itself at the time limit (needs GCORE_WATCHDOG_API_KEY). "
+                          "Optional: the power-off at the limit already makes the recordings unreadable. The key is "
+                          "put on the machine, so give it the fewest rights Gcore allows and an expiry within a day")
     commands.add_parser("flavors", help="list the GPU machines of the region, with prices")
     clean = commands.add_parser("cleanup", help="list Quenya-TTS machines that are still there")
     clean.add_argument("--yes", action="store_true", help="delete them")

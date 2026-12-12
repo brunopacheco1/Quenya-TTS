@@ -4,7 +4,9 @@ import os
 import tempfile
 import unittest
 
-from quenya_tts.prepare_corpus import clip_name, pair_files, pair_script, read_lines, read_script, write_transcript
+from quenya_tts.prepare_corpus import (clip_name, copy_gate, download_problem, pair_files, pair_script, read_lines,
+                                      read_script,
+                                      write_transcript)
 
 
 class PairFilesTest(unittest.TestCase):
@@ -55,6 +57,35 @@ class TranscriptTest(unittest.TestCase):
                 self.assertEqual(f.read().splitlines(),
                                  ["namarie_01.wav|Ai! laurië lantar lassi súrinen,",
                                   "namarie_02.wav|yéni únótimë ve rámar aldaron!"])
+
+
+class GateTest(unittest.TestCase):
+
+    def test_copies_the_mark_of_a_gated_download_into_the_volunteers_corpus_only(self):
+        with tempfile.TemporaryDirectory() as folder:
+            gate = os.path.join(folder, "training-allowed.json")
+            with open(gate, "w", encoding="utf8") as f:
+                f.write('{"at": "2026-12-01T00:00:00+00:00", "accepted_minutes": 61.0}')
+            root = os.path.join(folder, "Volunteers")
+            os.mkdir(root)
+            self.assertEqual(copy_gate(gate, "Volunteers", root), os.path.join(root, "training-allowed.json"))
+            with open(os.path.join(root, "training-allowed.json"), encoding="utf8") as f:
+                self.assertIn("61.0", f.read())
+            other = os.path.join(folder, "Glaemscrafu")
+            os.mkdir(other)
+            self.assertIsNone(copy_gate(gate, "Glaemscrafu", other))
+            self.assertIsNone(copy_gate(None, "Volunteers", root))
+            self.assertEqual(os.listdir(other), [])
+
+
+class VolunteersOnlyTest(unittest.TestCase):
+
+    def test_a_recording_from_the_site_only_goes_into_the_volunteers_corpus(self):
+        with tempfile.TemporaryDirectory() as audio:
+            self.assertIsNone(download_problem(audio, "Glaemscrafu"), "any other folder goes where it is told")
+            open(os.path.join(audio, "recording.json"), "w").close()  # written by quenya_tts.volunteers download
+            self.assertIsNone(download_problem(audio, "Volunteers"))
+            self.assertIn("can only go into the corpus", download_problem(audio, "Mine"))
 
 
 if __name__ == "__main__":

@@ -74,7 +74,7 @@ python -m quenya_tts.read "Namárië" --model Models/ToucanTTS_Quenya/best.pt -o
 
 ### Training on volunteer recordings: Gcore
 
-The public model is trained on a Gcore GPU machine in the EU, which `quenya_tts.gcore` creates for one run and deletes afterwards, with its disk and IP, whether training worked, failed or was stopped. The volunteer recordings go straight from the recording site's storage to that machine, so they are deleted with it and fetched again for every run: volunteers who asked for erasure are left out automatically. Only the release (artificial voice), logs and watermarked samples come back.
+The public model is trained on a Gcore GPU machine in the EU, which `quenya_tts.gcore` creates for one run and deletes afterwards, with its disk and IP, whether training worked, failed or was stopped. The volunteer recordings go straight from the recording site's storage to that machine, so they are deleted with it and fetched again for every run: volunteers whose account was deleted are left out automatically. Only the release (artificial voice, if it passes the checks under [Releasing a model](#releasing-a-model)), logs and watermarked samples come back.
 
 ```
 pip install gcore boto3 cryptography
@@ -86,7 +86,44 @@ python -m quenya_tts.gcore train --ssh-key-name my-mac -o ~/quenya-runs --max-ho
 python -m quenya_tts.gcore cleanup                                                # anything left behind?
 ```
 
-The script refuses regions outside the EU, as the volunteers were promised. Every run has a hard time limit (`--max-hours`, 6 by default; about €17 at most on one H100). At the limit the script stops the run and deletes the machine. The machine also powers itself off at the limit, even if your computer sleeps or loses its connection; with `--watchdog` it deletes itself too, using a second API key (`GCORE_WATCHDOG_API_KEY`, give it an expiry date) that is kept only on the machine. `cleanup` lists any Quenya-TTS machine still there and deletes it with `--yes`. Before the first run: add your SSH key in Gcore (Cloud > SSH keys), check that the default security group allows SSH (port 22), and sign Gcore's data processing agreement.
+The script refuses regions outside the EU, as the volunteers were promised. Every run has a hard time limit (`--max-hours`, 6 by default; about €17 at most on one H100). At the limit the script stops the run and deletes the machine. The machine also powers itself off at the limit, even if your computer sleeps or loses its connection; with `--watchdog` it deletes itself too, using a second API key (`GCORE_WATCHDOG_API_KEY`, give it an expiry date) that is kept only on the machine. `cleanup` lists any Quenya-TTS machine still there and deletes it with `--yes`. Before the first run: add your SSH key in Gcore (Cloud > SSH keys), check that the default security group allows SSH (port 22), and keep a dated copy of Gcore's data processing agreement. It is part of Gcore's terms, so there is nothing to sign. Add the licence's full text to [MODEL_LICENSE.md](MODEL_LICENSE.md) first: every run ends with a release, and `gcore train` creates no machine while that text is missing.
+
+On the GPU machine:
+
+- Everything the run writes, recordings and checkpoints included, goes to a disk encrypted with a key that exists only in memory. A machine that is only powered off, and not yet deleted, holds nothing readable.
+- The storage keys are used only to fetch the recordings. The run is two SSH sessions. The first gets the keys, installs only the few packages pinned with their checksums in `requirements-fetch.txt`, downloads, and ends by taking away the user's right to become root, the groups that amount to it, and the user's own service manager, which would keep those groups. The second checks that no process of the user still has them, installs the large packages, which are not pinned, and trains: it never gets the keys, by then no process on the machine holds them, and it cannot read another process's memory or root's files. If Gcore lets you make a read-only key pair for the storage, use that one here: the download only reads. What the unpinned packages can still reach on that machine is the recordings themselves, without names or addresses. Toucan's pretrained model and its voice generator are fetched at a fixed version and checked against their checksums (`quenya_tts/toucan.py`); the large Python packages, the files Toucan fetches by itself, the phone recogniser and the speaker encoder are not pinned yet.
+- Right after the download, and before any training, the run checks whether a model trained on these recordings could be released at all (the licence text, the size of the group), so that hours on a GPU are not spent for nothing. For a test with fewer volunteers than the site's minimum, such as your own voice only, pass `--small-group-consent`: it says that every volunteer in the group agreed separately to that (get it in writing, by e-mail, and keep it). For a model whose file is to be published, pass `--for-models`: it trains only on the volunteers who agreed to that.
+- The machine checks out the exact commit of your checkout, not whatever a branch points to at the time. Push it to GitHub first.
+- Your computer sets the machine's SSH host key. It is not trusted at first contact.
+
+Training on volunteer recordings works only after a gated download. `python -m quenya_tts.volunteers download`:
+
+- leaves out volunteers whose account was deleted, and volunteers whose consent is older than the version the site requires now;
+- with `--for-training`, also leaves out recordings accepted fewer than `recording_wait_days` (30) days ago, and writes `training-allowed.json`, with the list of the recordings it may train on;
+- with `--for-models`, keeps only the volunteers who agreed to the publication of the models themselves;
+- with `--runs <folder>`, cleans what earlier Gcore runs brought back: kept checkpoints that may hold the voice of someone whose account was deleted since, kept checkpoints older than `--checkpoint-days` (90) in any case, and the released model file of runs that learned from someone who has since withdrawn their consent, or who has since taken back their consent to the publication of the models when that file was one that may be published;
+- writes `rules.json`, the site's rules in force, and `volunteers.tsv`, one row per recording, whose last column, `models`, says `yes` or `no`;
+- deletes the prepared `Volunteers` corpus and its cache every time, so that a training never uses what an earlier download left behind;
+- deletes the local copies it does not use any more (volunteers who are left out now, recordings in their waiting time), so that the folder holds exactly what may be trained on;
+- deletes every model in `Models/` that learned from someone whose account was deleted since, the experimental one included: it goes by each model's `training.json` and the site's records, not by what the download folder happens to hold. A model you keep anywhere else is yours to delete.
+
+`python -m quenya_tts.volunteers check [-o <folder>] [--runs <folder>]` does the looking and the deleting without the download: it reads the site's records and consents, fetches no recording, prints the same lines that start with `!!!`, and deletes what is local and may no longer be kept (copies, models, kept checkpoints and released model files, as above). It leaves the prepared corpus alone unless it holds a clip of someone whose account was deleted since its recordings were fetched, and it does not touch the mark of an earlier download. Use it right before you publish anything, and whenever the site e-mails you about a deletion.
+
+`quenya_tts.train` refuses the `Volunteers` corpus without a `training-allowed.json` younger than 24 hours (the site tells volunteers that a training fetches its recordings at most a day before it starts), and refuses `--wandb` with it. It notes in the model's `training.json` which recordings it was trained on and how much speech of each volunteer was really in the corpus; keep that file with the model, and private. A training that starts from an earlier checkpoint (`--resume_checkpoint`) takes over that checkpoint's `training.json`, and refuses a checkpoint without one (or with one from before recordings were noted): the release must see everything the weights heard. A model folder that was trained in more than once counts as having heard everything any of its runs heard, so start a model you mean to release in a folder of its own. For the same reason a training refuses a model folder whose own `training.json` cannot be read or is from before recordings were noted, and one that holds checkpoints without a `training.json`: train in another folder (`--model_dir`), or delete that one. A recording from the site goes into the `Volunteers` corpus and no other: `prepare_corpus` refuses another `--name` for it.
+
+#### When a volunteer withdraws
+
+Volunteers can delete their account at any time, and the site's Privacy Notice promises them two things about what was already trained: the next model is trained without their recordings, and a published model that learned from them leaves the project's pages within one month. Copies other people already have cannot be recalled, and the notice says so.
+
+You learn of it twice. The site e-mails its admins when an account with accepted recordings is deleted, with the date by which a published model must be gone. And every `volunteers download` or `volunteers check` in the two months after prints a line starting with `!!!` for each such withdrawal, with the same date. Then:
+
+1. Run `python -m quenya_tts.volunteers check -o <folder> --runs <your runs folder>` (or the download, if you are about to train), with `--release <folder>` for each release you keep outside the runs folder: it deletes the local copies, the prepared corpus, the local models and the kept checkpoints that hold that voice, and the released model file (`release/quenya_tts.pt`) of every run or release that learned from it.
+2. If a published model learned from those recordings (it was trained before the withdrawal), take it down from where you published it, by the date given, and say on that page that it was withdrawn at a volunteer's request.
+3. Train and release again when you are ready: the new model has never heard that voice.
+
+A volunteer can also take back only their consent to the **publication of the models**, and keep recording. Both notices come then too, worded for that case: a published model file that learned from them must be gone within the month; audio made with it may stay, and their recordings stay in use for training. A model file that was prepared for publication before they took it back, and not published yet, is not left to those reminders: the next `check` or `download` with `--runs` deletes it, however long ago it was (the samples made with it stay). Publish a model file again only from a training with `--for-models`.
+
+An account that the site deleted because nobody used it for years, or whose invitation you ended, is not a withdrawal of consent: step 1 applies (the released model file stays), a published model may stay, and the person can still ask you to take it down. If they do, erase them once more on the server with the site's `admin.js erase`: that records the withdrawal, and both notices follow.
 
 ### Development: Kaggle
 
@@ -96,14 +133,30 @@ Training checkpoints are private: Toucan stores the voice of a training clip in 
 
 ## Releasing a model
 
-Volunteers record for training only, and are promised that a released model does not speak with their voice:
+Volunteers are promised that a released model does not speak with their voice. A release is prepared on the GPU machine as part of each run, from the run's own download. To prepare one on another computer you need the checkpoint and a gated download of the same recordings the model was trained on. Both are copies of the volunteers' voices: delete them as soon as the release is written.
 
 ```
-python -m quenya_tts.volunteers download -o ~/volunteers
+python -m quenya_tts.volunteers download -o ~/volunteers --for-training   # add --for-models if the training had it
 python -m quenya_tts.publish Models/ToucanTTS_Quenya/best.pt --voices ~/volunteers -o release/
 ```
 
-`publish` refuses a model trained on anything but the volunteer recordings, gives it an artificial voice from Toucan's voice generator, checks that this voice does not sound like any volunteer, and writes the model with the [model card](MODEL_CARD.md), the [model licence](MODEL_LICENSE.md) (Open RAIL-M with use restrictions: no imitating real people) and the volunteers' credits.
+`publish` compares the model with the volunteers in `--voices`, so that folder must be the download the model was trained on. `python -m quenya_tts.publish --precheck --voices ~/volunteers` runs the checks that need no model (2 and 3 below), before any training. It:
+
+1. refuses a model trained on anything but the volunteer recordings, or on other recordings than the download in `--voices` (`training.json` lists them): otherwise the checks below would be about other people;
+2. refuses while [MODEL_LICENSE.md](MODEL_LICENSE.md) does not hold the licence's full text;
+3. refuses a group that is too small: fewer volunteers than `minimum_volunteers` (5), or one volunteer with more than `maximum_share_percent` (50%) of the speech. The numbers come from the download's `rules.json`; the seconds of speech from what the model was really trained on (`training.json` notes them, because `prepare_corpus` leaves out lines it cannot match to their text), or from the download's WAV files before any training (`--precheck`). `--small-group-consent` lifts this, but use it only when every volunteer in the group agreed separately to a release with so few voices;
+4. gives the model an artificial voice from Toucan's voice generator, and checks that this voice's speaker embedding is below SpeechBrain's same-speaker threshold for every volunteer;
+5. lets the model read six fixed Quenya sentences with that voice (the audio is not kept), and checks the speaker embedding of that audio in the same way. If it is at or above the threshold for any volunteer, it deletes the model file and stops;
+6. writes the model with the [model card](MODEL_CARD.md), the model licence (Open RAIL-M with use restrictions: no imitating real people), the volunteers' credits, and `voice.json`. `voice.json` holds the results of both checks, how many sentences were read, the number of volunteers, the largest share, whether `--small-group-consent` was used, how many volunteers agreed to the publication of models and how many did not, and `weights_may_be_published`.
+
+The last line `publish` prints says whether the model file may be published, or only audio made with it. All of it is as the recordings were fetched (`recordings_fetched_at` in `voice.json`). **Right before you publish anything**, audio or the model file, run `python -m quenya_tts.volunteers check --runs <your runs folder>` on your computer and read its lines that start with `!!!`: a volunteer may have deleted their account, or taken back their consent to the publication of the models, since the run fetched its recordings. It fetches no recording. If the model file you meant to publish is gone after it, that is why. For a release you keep anywhere else, add `--release <its folder>`: its model file is judged the same way, from the day its recordings were fetched (`voice.json`) and by the `training.json` next to it or one folder up; without one it counts as having heard everyone, so any withdrawal, or models consent taken back, since that day deletes the file, and the printed line says that it is not known whom the model learned from. Keep the run's `training.json` one folder above a release you keep elsewhere (never inside it: it is private), and the check is exact. The lines about a withdrawal stop after two months; a model file in `--runs` or `--release` is judged whatever its age.
+
+What is published, and when:
+
+- **Audio made with the model** comes first.
+- **The model file** only when every volunteer in it agreed to the publication of models (`weights_may_be_published` in `voice.json`), the release checks passed, and you have decided to publish it. The site's Terms say the same.
+
+The checks lower the risk that a model sounds like a volunteer; they do not prove that it cannot. They do not yet test how well the model imitates a volunteer from a short sample.
 
 Everything the reader produces carries an inaudible AudioSeal watermark and an "AI-generated" label in the WAV metadata, as Article 50 of the EU AI Act requires for synthetic audio. Check a file with `python -m quenya_tts.watermark check file.wav`. `--no-watermark` exists only for audio that never leaves your computer.
 

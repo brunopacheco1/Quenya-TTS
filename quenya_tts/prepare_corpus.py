@@ -15,17 +15,23 @@ Recordings made from the recording script (recording/script.tsv) are already one
 line's id (s01_001.wav, ...). Pass --script instead of --texts for those: nothing is cut, every file is
 checked the same way and stored as <speaker>_<id>.wav.
 
+--gate copies the mark of a gated download (training-allowed.json, written by quenya_tts.volunteers download
+--for-training) into the Volunteers corpus; quenya_tts.train refuses that corpus without it. The commands that
+quenya_tts.volunteers prints pass it already.
+
 Needs the reader's requirements plus transformers, like quenya_tts.compare:
     pip install "transformers>=4.46,<4.50"
 
 Example, from the repository root:
     python -m quenya_tts.prepare_corpus --audio ~/glaemscrafu --texts ~/glaemscrafu/texts --name Glaemscrafu
-    python -m quenya_tts.prepare_corpus --audio ~/recordings --script recording/script.tsv --speaker bruno --name Volunteers
+    python -m quenya_tts.prepare_corpus --audio ~/recordings --script recording/script.tsv --speaker bruno --name Volunteers \
+        --gate ~/volunteers/training-allowed.json
 """
 
 import argparse
 import csv
 import os
+import shutil
 
 AUDIO_EXTENSIONS = (".mp3", ".wav", ".flac", ".ogg", ".m4a")
 
@@ -74,6 +80,29 @@ def write_transcript(path, rows):
             f.write(f"{file_name}|{text}\n")
 
 
+def download_problem(audio, name):
+    """
+    Why this folder may not become a corpus of this name, or None. A recording from a quenya_tts.volunteers
+    download (it has the site's recording.json) belongs in the Volunteers corpus and nowhere else: only that
+    corpus is cleaned after an erasure, and only that one needs the mark of a gated download to be trained on.
+    """
+    from quenya_tts.corpora import VOLUNTEERS
+    if name != VOLUNTEERS and os.path.exists(os.path.join(audio, "recording.json")):
+        return (f"{audio} is a volunteer's recording from the site: it can only go into the corpus "
+                f"\"{VOLUNTEERS}\" (--name {VOLUNTEERS})")
+    return None
+
+
+def copy_gate(gate, name, root):
+    """Copies the mark of a gated download into the corpus folder, for the Volunteers corpus only. Returns its path."""
+    from quenya_tts.corpora import GATE_FILE, VOLUNTEERS
+    if not gate or name != VOLUNTEERS:
+        return None
+    path = os.path.join(root, GATE_FILE)
+    shutil.copyfile(gate, path)
+    return path
+
+
 def main():
     parser = argparse.ArgumentParser(description="Cut recordings of Quenya texts into a training corpus.")
     parser.add_argument("--audio", required=True, help="folder with the recordings (mp3, wav, flac, ...)")
@@ -84,11 +113,17 @@ def main():
     parser.add_argument("--max_per", type=float, default=0.6,
                         help="leave out lines whose phone error rate is above this (probably cut or read wrongly)")
     parser.add_argument("--device", default="cpu", help="cpu, cuda or mps")
+    parser.add_argument("--gate", help="training-allowed.json of a download with --for-training (for --name Volunteers)")
     args = parser.parse_args()
     if bool(args.texts) == bool(args.script):
         parser.error("pass either --texts (whole texts to cut into lines) or --script (one file per line)")
     if args.script and not args.speaker:
         parser.error("--script needs --speaker")
+    if args.gate and not os.path.isfile(args.gate):
+        parser.error(f"--gate: no file {args.gate}")
+    problem = download_problem(args.audio, args.name)
+    if problem:
+        parser.error(problem)
 
     import librosa
     import soundfile
@@ -106,6 +141,7 @@ def main():
         parser.error(f"no recording in {args.audio} matches " + (args.script or f"a .txt in {args.texts}"))
     root = corpus_root(args.name)
     os.makedirs(root, exist_ok=True)
+    copy_gate(args.gate, args.name, root)
 
     print("Loading the phone recogniser")
     recognize = load_recognizer(args.device)
