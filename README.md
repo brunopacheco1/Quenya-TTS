@@ -22,6 +22,8 @@ python -m quenya_g2p "Elen síla lúmenn' omentielvo"
 python -m unittest discover tests
 ```
 
+The tests also run on GitHub, for every pull request and every push to `ToucanTTS` ([.github/workflows/test.yml](.github/workflows/test.yml)). Without numpy and cryptography a part of them cannot run; [requirements-test.txt](requirements-test.txt) and [requirements-fetch.txt](requirements-fetch.txt) name the versions the workflow installs. One test needs the Toucan submodule and is skipped without it.
+
 To hear it, get Toucan and its requirements. Use Python 3.10 or 3.11, because some of Toucan's pinned packages do not install on newer versions. Toucan also needs espeak-ng (`brew install espeak-ng` on macOS, `apt install espeak-ng libportaudio2` on Debian or Ubuntu).
 
 ```
