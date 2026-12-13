@@ -22,11 +22,14 @@ PROXY_LANGUAGE = "fin"
 # Toucan's model files that this code fetches itself, at a fixed version of their repository on Hugging Face
 # and with the SHA-256 of each: such files are loaded with torch.load, which runs what is in them, on the machine
 # that holds the volunteers' recordings. A change to that repository changes nothing here until someone has
-# looked at it. (The files Toucan fetches by itself, the phone recogniser and the speaker encoder are not pinned.)
+# looked at it. The reader hands Toucan its model and its vocoder from here (read.py): left to itself, Toucan
+# fetches both at whatever version the repository holds that day. (What Toucan fetches by itself for a training,
+# its aligner, its codec and the speaker encoder, and the phone recogniser are not pinned.)
 TOUCAN_REPO = "Flux9665/ToucanTTS"
 TOUCAN_REVISION = "e0afe0ef703d2178dd7dc74ec298693ddb10e720"  # of 6 November 2024
 TOUCAN_FILES = {
     "ToucanTTS.pt": "b36d5d79669ef2b36b1edbf6196132ba95c9e6b03c799d679191e259fe561a59",
+    "Vocoder.pt": "3f4fa1ea04b2f723cdf4b7fed3ccc73b07fd8dd84723f1e8bc7dee80094ffdbf",
     "embedding_gan.pt": "d8e9cdad432cc4ee0301754cce730d000c37b26a4cf3baab21a5c3447b725fc9",
 }
 
