@@ -14,15 +14,74 @@ Download what reviewers accepted (only the lines they marked good), then build t
 
     python -m quenya_tts.volunteers download -o ~/volunteers
     python -m quenya_tts.volunteers download -o ~/volunteers --for-training   # refuses until training is allowed
+    python -m quenya_tts.volunteers download -o ~/volunteers --for-training --runs ~/quenya-runs
 
 Each accepted recording lands in its own folder, <volunteer>/<recording>/<line id>.wav, and the command prints the
-prepare_corpus call for each. volunteers.tsv says how to credit each volunteer. Volunteers who asked for erasure are deleted from the download folder on every run, so run it before
-every training.
+prepare_corpus call for each. volunteers.tsv says how to credit each volunteer and whether they agreed to the
+publication of the models. rules.json keeps the site's rules (stats/rules.json) that this run followed.
 
---for-training enforces the promise on the site's Privacy Notice: no training before the accepted speech of
+Every run, before it downloads anything:
+- deletes the recordings of volunteers whose account was deleted from the download folder;
+- deletes what an earlier run prepared from volunteers' recordings: the corpus (Corpora/Quenya/Volunteers) and
+  Toucan's cache of it (Corpora/Quenya_Volunteers), so that an erased voice can never be trained on again. The
+  printed prepare_corpus calls build the corpus again;
+- deletes every local model that learned from a volunteer whose account was deleted since: the folders in
+  Models/ whose training.json names the volunteers' corpus, lists a recording of that volunteer (or does not say
+  what it heard) and has a run that started before the deletion. A model kept somewhere else (train.py
+  --model_dir) is yours to delete;
+- with --runs, does the same for what quenya_tts.gcore brought back: the kept checkpoints (<runs>/<run>/private)
+  of runs that may hold a deleted voice, and of every run older than --checkpoint-days (90): a checkpoint holds
+  a volunteer's voice and is for looking into a run, not for keeping. And the released model file
+  (<runs>/<run>/release/quenya_tts.pt) of runs that learned from someone who has since withdrawn their consent,
+  or who has since taken back their consent to the publication of the models, if the file was one to publish.
+And after the download, it deletes the local copies this run does not use: recordings of volunteers who are left
+out now, or still in their waiting time. So the folder holds exactly what may be trained on.
+So run it before every training.
+
+What the site's records do not say as the site writes them is read in the most careful way. A record of a
+deleted account whose time is not one the site can have written (unreadable, from before the site existed, or
+in the future) still counts: the account is gone, everything local counts as from before it, and a line that
+starts with !!! says so at every run. Of someone who came back after a deletion, only a consent given and
+recordings started after it count. A deletion counts as a withdrawal unless its record says it was the site's
+own. An object under erasures/ that is
+no such record (no JSON object, no volunteer id, or under another name than its volunteer's) is said and not
+followed. A consent that is no JSON object, or that does not say which terms it was given to, is no consent.
+Names from the storage become folders and files here, so only the site's ids and plain names are taken: a
+marker, a recording or a line with another name is said and left out. And a record or a consent that does not
+open with the site's key at all stops the run with an error before anything is deleted: nothing is deleted on
+the word of an object that is not the site's.
+
+To look without downloading, right before you publish anything or when the site e-mails you about a deletion:
+
+    python -m quenya_tts.volunteers check --runs ~/quenya-runs            # add -o ~/volunteers if you have one
+    python -m quenya_tts.volunteers check --release ~/somewhere/release   # a release kept outside the runs folder
+
+It reads the site's records and consents, fetches no recording, says the same things (the lines that start with
+!!!) and deletes the same local copies, models, checkpoints and released model files. It leaves the prepared
+corpus alone unless it holds a clip of someone whose account was deleted since, and keeps the mark of an earlier
+download. The lines about a withdrawal are printed for two months; a model file in --runs or --release is judged
+whatever its age.
+
+When a volunteer withdrew their consent in the last weeks and had accepted recordings, it says so, with the day
+by which a published model that learned from them must leave the project's pages: one month, as the site's
+Privacy Notice promises. It says the same when a volunteer took back only their consent to the publication of
+the models, which is about the model file alone. (An account the site deleted for lack of use, or whose
+invitation was ended, is not a withdrawal: a published model may stay unless the person asks.)
+
+A volunteer is always left out when their consent record is missing, their licence is not "training-only", it
+does not say which terms it was given to, or they consented to an older version of the terms than the site's
+consent_minimum_version. With --for-models, a
+volunteer is also left out unless they agreed to the publication of the models themselves.
+
+--for-training enforces the promises on the site's Privacy Notice: no training before the accepted speech of
 all volunteers reaches the minimum (minimum_training_minutes in the site's site.json), and none in the waiting
 period after it first did (training_wait_days). The site records both in stats/milestones.json when the minimum
-is reached; the defaults below are only used to report progress before that.
+is reached; the defaults below are only used to report progress before that. It also leaves out every recording
+accepted less than recording_wait_days ago, so that each volunteer has time to change their mind. Once all of
+this has passed, it writes training-allowed.json into the download folder, with the list of the recordings it
+may train on; the printed prepare_corpus calls copy it into the corpus, quenya_tts.train refuses the volunteers'
+corpus without it and notes the list in the model's training.json, and quenya_tts.publish refuses a model that
+was trained on other recordings than the download it is given.
 
 Upload reference readings for Listen (needs the reader's requirements):
 
@@ -31,15 +90,38 @@ Upload reference readings for Listen (needs the reader's requirements):
 
 import argparse
 import base64
+import calendar
 import csv
 import datetime
 import json
 import os
+import re
 import shlex
 import shutil
 
+from quenya_tts import toucan
+from quenya_tts.corpora import GATE_FILE, VOLUNTEERS, corpus_root
+
 # The site's defaults (site.json in quenya-voices). The values the site saved in stats/milestones.json win.
 SITE = {"minimum_training_minutes": 60, "training_wait_days": 30}
+# The site's rules for training, used when it has not written stats/rules.json. No consent_minimum_version means
+# that every version of the consent is accepted.
+RULES = {"consent_minimum_version": None, "recording_wait_days": 30, "minimum_volunteers": 5,
+         "maximum_share_percent": 50}
+PUBLIC_MODEL = "ToucanTTS_Quenya"  # the model folder quenya_tts.train uses for the public model
+# Names from the storage become folders and files on this computer, so only what the site writes is taken, as a
+# whole (fullmatch): its scrambled volunteer ids, and for a recording or a line one plain name without a dot or
+# a slash. Anything else is said and left out, never joined to a path.
+VOLUNTEER_ID = re.compile(r"[0-9a-f]{16}")
+PLAIN_NAME = re.compile(r"[A-Za-z0-9_-]{1,64}")
+CONSENT_VERSION = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")  # the day of the terms a consent was given to
+# Nothing of the site is older than this: an earlier time in one of its records is not one it wrote.
+EARLIEST = datetime.datetime(2026, 1, 1, tzinfo=datetime.timezone.utc)
+# How long a checkpoint brought back by quenya_tts.gcore --keep-checkpoint is kept (it holds a volunteer's voice)
+CHECKPOINT_DAYS = 90
+RELEASE_FILE = "quenya_tts.pt"  # quenya_tts.publish.MODEL_FILE: the released model in a release folder
+# How long after a withdrawal of consent a run still says what is to be done about published models
+WITHDRAWAL_NOTICE_DAYS = 60
 SCRIPT_TSV = os.path.join(os.path.dirname(__file__), "..", "recording", "script.tsv")
 
 
@@ -70,6 +152,9 @@ def storage_key(text):
     if len(key) != 32:
         raise ValueError("STORAGE_KEY must be the site's 32-byte key, base64-encoded")
     return key
+
+
+NOT_AN_OBJECT = "not a JSON object"  # what Bucket.read_object gives for something that opens but is none
 
 
 class Bucket:
@@ -103,6 +188,22 @@ class Bucket:
         except self.client.exceptions.NoSuchKey:
             return None
 
+    def read_object(self, key):
+        """
+        A JSON object of the site (a dict), or None if there is nothing under that name. NOT_AN_OBJECT if what
+        is there opens with the site's key but is no JSON object (cut off, empty, a list, a text): the caller
+        says so and does not follow it. What does not open at all raises, like read: it is not the site's.
+        """
+        try:
+            data = self.read(key)
+        except self.client.exceptions.NoSuchKey:
+            return None
+        try:
+            value = json.loads(data)
+        except (ValueError, RecursionError):  # no JSON, or nested deeper than can be read
+            return NOT_AN_OBJECT
+        return value if isinstance(value, dict) else NOT_AN_OBJECT
+
     def metadata(self, key):
         sealed = self.client.head_object(Bucket=self.name, Key=key).get("Metadata", {}).get("sealed")
         return json.loads(unseal(self.key, base64.b64decode(sealed), "metadata", key)) if sealed else {}
@@ -114,7 +215,44 @@ class Bucket:
 
 
 def parse_time(text):
-    return datetime.datetime.fromisoformat(text.replace("Z", "+00:00"))
+    """Reads an ISO time; a time without a time zone is taken as UTC, so that all times can be compared."""
+    moment = datetime.datetime.fromisoformat(text.replace("Z", "+00:00"))
+    return moment if moment.tzinfo else moment.replace(tzinfo=datetime.timezone.utc)
+
+
+# The time of a deletion, a withdrawal or a consent taken back that its record does not say readably: later than
+# every other time, so that everything local counts as from before it. It is only compared, never printed.
+UNKNOWN_TIME = datetime.datetime.max.replace(tzinfo=datetime.timezone.utc)
+
+
+def read_time(text):
+    """parse_time for what the site's records say: UNKNOWN_TIME when it is not a readable time, or one from
+    before the site existed."""
+    try:
+        moment = parse_time(text)
+    except (TypeError, ValueError, AttributeError):
+        return UNKNOWN_TIME
+    return moment if moment >= EARLIEST else UNKNOWN_TIME
+
+
+def said(moment, now):
+    """
+    Whether a time from a record is one the site can have written, so that it can be printed and counted from:
+    readable, and not in the future. A day is allowed for clocks that differ; everywhere this module says "not
+    after now", it means that.
+    """
+    return moment != UNKNOWN_TIME and moment <= now + datetime.timedelta(days=1)
+
+
+def write_json(path, value):
+    with open(path, "w", encoding="utf8") as f:
+        json.dump(value, f, indent=2, ensure_ascii=False)
+
+
+def read_rules(bucket):
+    """The site's rules for training (stats/rules.json), with the defaults for what it has not written."""
+    saved = bucket.read_json("stats/rules.json") or {}
+    return {name: saved.get(name, default) for name, default in RULES.items()}
 
 
 def accepted_seconds(bucket):
@@ -142,48 +280,676 @@ def training_gate(total_seconds, milestones, now, defaults=SITE):
     return None
 
 
-def remove_erased(bucket, output):
-    """Deletes local copies of recordings made before each erasure. Returns the erased volunteer ids."""
-    erased = set()
+def read_erasure_records(bucket):
+    """
+    The site's records of deleted accounts (erasures/<volunteer>.json): [{volunteer, erased_at, reason?,
+    withdrawn_at?, consent?, earlier?}]. A record under another name than its volunteer's is not one the site
+    wrote, and is left out.
+    """
+    records = []
     for key, _ in bucket.keys("erasures/"):
-        record = bucket.read_json(key)
-        if not record:
+        record = bucket.read_object(key)
+        volunteer = record.get("volunteer") if isinstance(record, dict) else None
+        # the id names a folder of the download: only one the site writes, under its own name
+        if isinstance(volunteer, str) and VOLUNTEER_ID.fullmatch(volunteer) and key == f"erasures/{volunteer}.json":
+            records.append(record)
+        elif record is not None:
+            print(f"!!! {key!r} is not a record of a deleted account as the site writes them (no JSON object, no "
+                  "volunteer id, or under another name than its volunteer's): it was not followed. Look at it in "
+                  "the storage")
+    return records
+
+
+def read_erasures(bucket, records=None):
+    """
+    Returns {volunteer id: time of the erasure} from the site's erasures/ records. A record that does not say
+    its time readably gives UNKNOWN_TIME: the account is gone all the same, and nothing here stops for it.
+    """
+    records = read_erasure_records(bucket) if records is None else records
+    return {record["volunteer"]: record_time(record) for record in records}
+
+
+def record_time(record):
+    """
+    The moment from which nothing of a deleted account counts any more: when its record says the account was
+    deleted (erased_at) or, if that is later, when the record was last written by a deletion that had something
+    to do (written_at). The site counts from that one too: a consent or a recording is only someone coming back
+    if it is newer. UNKNOWN_TIME if either is not a readable time (damaged, or not the site's): such a record
+    still means that the account is gone.
+    """
+    erased_at = read_time(record.get("erased_at"))
+    return max(erased_at, read_time(record["written_at"])) if "written_at" in record else erased_at
+
+
+UNREADABLE_RECORD = ("the site's record of their deleted account has no time the site can have written: look at "
+                     "it in the storage")
+
+
+def unreadable_notices(records, now):
+    """One line for each record of a deleted account whose time is not one the site can have written (said): the
+    account counts as gone and everything local as from before it, and somebody should look at the record."""
+    return [f"volunteer {record['volunteer']}: {UNREADABLE_RECORD}. Their account counts as deleted, and "
+            "everything local as from before it"
+            for record in records if not said(record_time(record), now)]
+
+
+def one_month_after(moment):
+    """The same day of the next month, or its last day if it is shorter: never later than a calendar month."""
+    year, month = (moment.year + 1, 1) if moment.month == 12 else (moment.year, moment.month + 1)
+    return moment.replace(year=year, month=month, day=min(moment.day, calendar.monthrange(year, month)[1]))
+
+
+def record_entries(record):
+    """A record of a deleted account and the earlier deletions it keeps of someone who came back, as one list."""
+    earlier = record.get("earlier")
+    return [record] + [entry for entry in (earlier if isinstance(earlier, list) else []) if isinstance(entry, dict)]
+
+
+NOT_WITHDRAWN = ("ended", "inactive")  # the reasons the site writes for a deletion that was its own
+
+
+def all_withdrawals(records):
+    """
+    [(volunteer id, time)] of every withdrawal of consent by someone whose recordings a reviewer had accepted (the
+    record keeps a proof of consent then), so that a model may have learned from them. The site notes why an
+    account was deleted, and when a later request turned its own deletion into a withdrawal (withdrawn_at); a
+    record without a reason counts as a withdrawal. An earlier deletion of someone who came back is kept in the
+    record's "earlier" list and counts too: each has its own month for a published model. A time that cannot be
+    read is UNKNOWN_TIME: the withdrawal counts, as one made after everything local. And a reason that is none
+    of the site's counts as a withdrawal: only a deletion the record says was the site's own ("ended",
+    "inactive") is not one.
+    """
+    found = []
+    for record in records:
+        for entry in record_entries(record):
+            if entry.get("consent") and entry.get("reason") not in NOT_WITHDRAWN:
+                found.append((record["volunteer"], read_time(entry.get("withdrawn_at") or entry.get("erased_at"))))
+    return found
+
+
+def withdrawals(records):
+    """{volunteer id: time of their latest withdrawal} (all_withdrawals), for deciding what a model may still hold."""
+    found = {}
+    for volunteer, at in all_withdrawals(records):
+        found[volunteer] = max(at, found.get(volunteer, at))
+    return found
+
+
+def withdrawal_notices(records, now, days=WITHDRAWAL_NOTICE_DAYS):
+    """
+    What is left to do after the withdrawals of the last `days` days, one line each: a published model that
+    learned from that volunteer must leave the project's pages within one month of it.
+    """
+    lines = []
+    for volunteer, at in sorted(all_withdrawals(records), key=lambda item: item[1]):
+        if not said(at, now):
+            # no day to count the month from: it is said at every run, until the record is put right
+            lines.append(f"volunteer {volunteer} withdrew their consent, and the site's record does not say when "
+                         "(look at it in the storage): if a published model learned from their recordings, stop "
+                         "offering it now, and train the next one without them")
             continue
-        volunteer, erased_at = record["volunteer"], parse_time(record["erased_at"])
-        erased.add(volunteer)
+        if now - at > datetime.timedelta(days=days):
+            continue
+        lines.append(f"volunteer {volunteer} withdrew their consent on {at.date().isoformat()}: "
+                     "if a published model learned from their recordings, stop offering it by "
+                     f"{one_month_after(at).date().isoformat()}, and train the next one without them")
+    return lines
+
+
+def read_consents(bucket):
+    """{volunteer id: consent record or None} of the volunteers with accepted recordings. No recording is read."""
+    consents = {}
+    for volunteer, _ in accepted_markers(bucket, say=True):
+        if volunteer not in consents:
+            consents[volunteer] = read_consent(bucket, volunteer)
+    return consents
+
+
+def accepted_markers(bucket, say=False):
+    """
+    [(volunteer id, recording id)] of the site's markers of accepted recordings (accepted/<volunteer>/<recording>),
+    sorted. Both names become folders on this computer: a marker whose names are not the site's is left out, and
+    said if `say`.
+    """
+    found = []
+    for key, _ in sorted(bucket.keys("accepted/")):
+        parts = key.split("/")
+        if len(parts) == 3 and VOLUNTEER_ID.fullmatch(parts[1]) and PLAIN_NAME.fullmatch(parts[2]):
+            found.append((parts[1], parts[2]))
+        elif say:
+            print(f"!!! {key!r} is not a marker of an accepted recording as the site writes them: it was left out. "
+                  "Look at it in the storage")
+    return found
+
+
+def read_consent(bucket, volunteer):
+    """A volunteer's consent record, or None: there is none, or what is there is no JSON object (not the site's)."""
+    consent = bucket.read_object(f"volunteers/{volunteer}/consent.json")
+    return consent if isinstance(consent, dict) else None
+
+
+def models_taken(consents, records=()):
+    """
+    {volunteer id: when they took back their consent to the publication of the models} (models_withdrawn_at), of
+    those who have not given it again. consents: {volunteer id: consent record or None}, of the volunteers with
+    accepted recordings. records: the site's records of deleted accounts, whose proofs of consent keep that time
+    too: it stands when the account is deleted afterwards, whatever for.
+    """
+    taken = {}
+    for volunteer, consent in consents.items():
+        # the site writes this time only when the consent was taken back: one that is there counts, also if it
+        # cannot be read
+        if consent and "models_withdrawn_at" in consent and not models_agreed(consent):
+            taken[volunteer] = read_time(consent["models_withdrawn_at"])
+    for record in records:
+        for entry in record_entries(record):
+            proof = entry.get("consent")
+            if isinstance(proof, dict) and "models_withdrawn_at" in proof and not models_agreed(proof):
+                at = read_time(proof["models_withdrawn_at"])
+                taken[record["volunteer"]] = max(at, taken.get(record["volunteer"], at))
+    return taken
+
+
+def models_notices(consents, now, days=WITHDRAWAL_NOTICE_DAYS, records=()):
+    """
+    What is left to do after volunteers took back only their consent to the publication of the models in the last
+    `days` days (models_taken), one line each: a published model file must go, their recordings stay. A model
+    file that was not published yet is not left to a reminder: remove_old_checkpoints deletes it, however long ago.
+    """
+    taken = models_taken(consents, records)
+    lines = []
+    for volunteer, at in sorted(taken.items()):
+        if not said(at, now):
+            lines.append(f"volunteer {volunteer} took back their consent to the publication of models, and the "
+                         "site's record does not say when (look at it in the storage): if a published model file "
+                         "learned from their recordings, stop offering it now; a download with --for-models leaves "
+                         "them out")
+            continue
+        if now - at > datetime.timedelta(days=days):
+            continue
+        lines.append(f"volunteer {volunteer} took back their consent to the publication of models on "
+                     f"{at.date().isoformat()}: if a published model file learned from their recordings, stop "
+                     f"offering it by {one_month_after(at).date().isoformat()}; a download with --for-models "
+                     "leaves them out")
+    return lines
+
+
+def remove_erased(output, erasures, now=None):
+    """
+    Deletes local copies of recordings made before each erasure: what is in the folder of that volunteer, apart
+    from a recording whose own note says it was started after the erasure (and not after `now`: the site writes
+    no time in the future). Only folders named like the site's ids are looked at, as in remove_unused. Returns
+    how many recordings it deleted.
+    """
+    deleted = 0
+    for volunteer, erased_at in erasures.items():
         folder = os.path.join(output, volunteer)
-        if not os.path.isdir(folder):
+        if not VOLUNTEER_ID.fullmatch(volunteer) or not os.path.isdir(folder):
             continue
         for recording_id in os.listdir(folder):
-            meta_path = os.path.join(folder, recording_id, "recording.json")
-            created = None
-            if os.path.exists(meta_path):
-                with open(meta_path, encoding="utf8") as f:
+            path = os.path.join(folder, recording_id)
+            try:
+                with open(os.path.join(path, "recording.json"), encoding="utf8") as f:
                     created = parse_time(json.load(f)["created_at"])
-            if created is None or created < erased_at:
-                shutil.rmtree(os.path.join(folder, recording_id))
-                print(f"deleted {volunteer}/{recording_id}: the volunteer asked for erasure")
+            except (OSError, ValueError, KeyError, TypeError, AttributeError):
+                created = None  # no note, or one that cannot be read: it counts as from before the erasure
+            if created is not None and now is not None and not said(created, now):
+                created = None
+            if created is None or created <= erased_at:  # as on the site: only what is later counts as new
+                if os.path.isdir(path) and not os.path.islink(path):
+                    shutil.rmtree(path)
+                else:
+                    os.remove(path)  # a file, or a link: the link goes, not what it points to
+                deleted += 1
+                print(f"deleted {volunteer}/{recording_id}: the volunteer's account was deleted")
         if not os.listdir(folder):
             os.rmdir(folder)
-    return erased
+    return deleted
+
+
+def delete_folder(path, why):
+    if os.path.isdir(path):
+        shutil.rmtree(path)
+        print(f"deleted {path}: {why}")
+
+
+def read_training_info(folder):
+    """The training.json of a model folder (written by quenya_tts.train), or None."""
+    try:
+        with open(os.path.join(folder, "training.json"), encoding="utf8") as f:
+            info = json.load(f)
+        return info if isinstance(info, dict) else None
+    except (OSError, ValueError):
+        return None
+
+
+def first_run(info):
+    """
+    The earliest moment a model's training took its recordings from: for each run the time of the download it
+    used (downloaded_at, which can be up to a day before the run) or, for a run that does not say, its start
+    (training.json keeps "%Y-%m-%dT%H:%M:%S%z"). None when a run has no readable time.
+    """
+    times = []
+    for run in info.get("runs") or []:
+        try:
+            if run.get("downloaded_at"):
+                times.append(parse_time(run["downloaded_at"]))
+            else:
+                times.append(datetime.datetime.strptime(run["started_at"], "%Y-%m-%dT%H:%M:%S%z"))
+        except (KeyError, TypeError, ValueError, AttributeError):
+            return None  # a run without a readable time: unknown
+    return min(times) if times else None
+
+
+def heard_since_deleted(info, times, started=None):
+    """
+    Whether a model may hold the voice of someone in `times` ({volunteer id: when their account was deleted, or
+    when they withdrew}): it was trained on the volunteers' corpus, its first run started before that time, and it
+    lists a recording of that volunteer (speaker names start with "v" and the first 8 characters of the id).
+    What cannot be read counts as yes: a model that does not say what it heard, or when. started: the start of
+    the run, when it is known from elsewhere (a run folder's name).
+    """
+    if info is not None and VOLUNTEERS not in (info.get("corpora") or []):
+        return False
+    recordings = (info or {}).get("volunteer_recordings")
+    # the earlier of what the model's own note says and what is known from elsewhere
+    noted = first_run(info) if info else None
+    started = min(noted, started) if noted and started else (noted or started)
+    for volunteer, at in times.items():
+        heard = not recordings or any(str(name).startswith(f"v{volunteer[:8]}_") for name in recordings)
+        if heard and (started is None or started < at):
+            return True
+    return False
+
+
+def volunteer_models():
+    """The local model folders that may have learned from volunteers: the public model's, and every folder in
+    Models/ with a training.json (the experimental model included)."""
+    found = {os.path.join(toucan.MODEL_DIR, PUBLIC_MODEL)}
+    if os.path.isdir(toucan.MODEL_DIR):
+        for name in os.listdir(toucan.MODEL_DIR):
+            if os.path.exists(os.path.join(toucan.MODEL_DIR, name, "training.json")):
+                found.add(os.path.join(toucan.MODEL_DIR, name))
+    return sorted(folder for folder in found if os.path.isdir(folder))
+
+
+def remove_prepared(erasures):
+    """
+    Deletes what an earlier run prepared from volunteers' recordings: the corpus and Toucan's cache of it, which
+    the erasure in the download folder does not reach. The printed prepare_corpus calls build them again from what
+    may be used now. And deletes the local models that learned from someone whose account was deleted since
+    (heard_since_deleted): decided from the site's records and each model's training.json, not from what this
+    download folder happens to hold. erasures: {volunteer id: time of the erasure}.
+    """
+    delete_folder(corpus_root(VOLUNTEERS), "prepared from an earlier download, it is built again from this one")
+    # quenya_tts.train has Toucan keep its cache of each corpus in Corpora/Quenya_<name>
+    delete_folder(os.path.join(toucan.CORPORA_DIR, "Quenya_" + VOLUNTEERS), "Toucan's cache of the earlier corpus")
+    remove_models(erasures)
+
+
+def remove_erased_corpus(erasures):
+    """
+    For a look that downloads nothing (check): deletes the prepared corpus and Toucan's cache of it only when the
+    corpus holds a clip of someone whose account was deleted since its recordings were fetched (clips are named
+    after their speaker: "v", the first 8 characters of the volunteer's id, "_"). The next download builds it
+    again.
+    """
+    root = corpus_root(VOLUNTEERS)
+    cache = os.path.join(toucan.CORPORA_DIR, "Quenya_" + VOLUNTEERS)
+    if not erasures:
+        return
+    if not os.path.isdir(root):
+        # the corpus this cache was made from is not here (another QUENYA_CORPORA_DIR, say): nothing says whose
+        # voices it holds
+        delete_folder(cache, "Toucan's cache of a corpus that is not here; it is built again")
+        return
+    # A corpus made from a download after the deletion holds only what that volunteer recorded since they came
+    # back. The mark of its download says when; a corpus without one counts as older than everything.
+    try:
+        with open(os.path.join(root, GATE_FILE), encoding="utf8") as f:
+            fetched = parse_time(json.load(f)["at"])
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        fetched = None
+    names = os.listdir(root)
+    for volunteer, erased_at in erasures.items():
+        if (fetched is None or fetched <= erased_at) and any(name.startswith(f"v{volunteer[:8]}_") for name in names):
+            delete_folder(root, "it holds recordings of a volunteer whose account was deleted; download and prepare again")
+            delete_folder(cache, "Toucan's cache of that corpus")
+            return
+
+
+def remove_models(erasures):
+    """Deletes the local models that learned from someone whose account was deleted since (heard_since_deleted)."""
+    if not erasures:
+        return
+    deleted = False
+    for folder in volunteer_models():
+        if heard_since_deleted(read_training_info(folder), erasures):
+            delete_folder(folder, "trained on recordings of a volunteer whose account was deleted; train it again")
+            deleted = True
+    if deleted:
+        print("If you keep a model trained on volunteers' recordings anywhere else (train.py --model_dir, a copy, "
+              "a backup), delete it too.")
+
+
+def remove_unused(output, downloaded):
+    """
+    Deletes the local copies this download does not use: recordings of volunteers who are left out now (no
+    consent to the current terms, or to the publication of models with --for-models), or still in their waiting
+    time. So the folder holds exactly what may be trained on, which is also what quenya_tts.publish compares a
+    released voice with. Only folders named like the site's ids are looked at. Returns how many recordings it deleted.
+    """
+    kept = {os.path.normpath(folder) for folder, *_ in downloaded}
+    deleted = 0
+    for volunteer in sorted(os.listdir(output)):
+        folder = os.path.join(output, volunteer)
+        if not VOLUNTEER_ID.fullmatch(volunteer) or not os.path.isdir(folder):
+            continue
+        for recording_id in sorted(os.listdir(folder)):
+            path = os.path.join(folder, recording_id)
+            if os.path.isdir(path) and os.path.normpath(path) not in kept:
+                shutil.rmtree(path)
+                deleted += 1
+                print(f"deleted {volunteer}/{recording_id}: this download does not use it")
+        if not os.listdir(folder):
+            os.rmdir(folder)
+    return deleted
+
+
+def run_started(folder):
+    """
+    The start of a quenya_tts.gcore run: from the run.json that gcore writes into its folder (UTC), or else from
+    the folder's name (YYYYMMDD-HHMMSS, in the local time of the computer that started it, read here as this
+    computer's local time). None when neither can be read.
+    """
+    try:
+        with open(os.path.join(folder, "run.json"), encoding="utf8") as f:
+            return parse_time(json.load(f)["started_at"])
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        pass
+    try:
+        return datetime.datetime.strptime(os.path.basename(os.path.normpath(folder)), "%Y%m%d-%H%M%S").astimezone()
+    except ValueError:
+        return None
+
+
+def weights_publishable(release):
+    """Whether a release's voice.json says its model file may be published. One that cannot be read counts as yes."""
+    try:
+        with open(os.path.join(release, "voice.json"), encoding="utf8") as f:
+            return json.load(f).get("weights_may_be_published") is not False
+    except (OSError, ValueError, AttributeError):
+        return True
+
+
+def remove_release(released, info, started, withdrawn, taken):
+    """
+    Deletes a released model file (release/quenya_tts.pt) that may no longer be kept ready to publish: the model
+    learned from someone who has since withdrawn their consent, or, if the file was one that may be published
+    (voice.json), from someone who has since taken back their consent to the publication of the models. info: what
+    the model heard (training.json, or None: it does not say, and then it counts as having heard everyone in
+    withdrawn and taken; the printed line says that this is not known). started: when its recordings were fetched
+    or its run began.
+    """
+    learned = ("the model learned from a volunteer who has" if info is not None else
+               "nothing with this release says whom the model learned from (no training.json), and a volunteer who "
+               "may be in it has")
+    if os.path.exists(released) and withdrawn and heard_since_deleted(info, withdrawn, started):
+        os.remove(released)
+        print(f"!!! deleted {released}: {learned} since withdrawn their consent. "
+              "If you published it, take it down too.")
+    if (os.path.exists(released) and taken and weights_publishable(os.path.dirname(released))
+            and heard_since_deleted(info, taken, started)):
+        os.remove(released)
+        print(f"!!! deleted {released}: {learned} since taken back their "
+              "consent to the publication of models, so this file may not be published any more. If you "
+              "published it, take it down too. Audio made with it may stay; a model file to publish needs a "
+              "training from a download with --for-models.")
+
+
+def check_release(folder, withdrawn, taken):
+    """
+    The same for a release kept anywhere else than in a runs folder (check --release): <folder>/quenya_tts.pt.
+    Its voice.json says when its recordings were fetched. A training.json in it, or one folder up as in a run
+    folder, says what the model heard. Without one it counts as having heard everyone: any withdrawal, or
+    models consent taken back, since that day deletes the file, and the printed line says that it is not known
+    whom the model learned from. Nothing here tries to work out who cannot have been in that download: the
+    site's records do not say it reliably (a record of a deletion stays when its volunteer comes back; the
+    time of a consent moves when new terms are accepted), and a file wrongly kept is worse than one to train
+    again.
+    """
+    folder = os.path.normpath(folder)
+    released = os.path.join(folder, RELEASE_FILE)
+    if not os.path.exists(released):
+        if os.path.exists(os.path.join(folder, "voice.json")):
+            print(f"nothing to check in {folder}: it holds no {RELEASE_FILE} (any more)")
+        else:
+            print(f"!!! not checked {folder}: there is no release in it ({RELEASE_FILE} with its voice.json)")
+        return
+    try:
+        with open(os.path.join(folder, "voice.json"), encoding="utf8") as f:
+            started = parse_time(json.load(f)["recordings_fetched_at"])
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        started = run_started(os.path.dirname(folder))
+    if started is None:
+        print(f"!!! not checked {folder}: its voice.json does not say when its recordings were fetched; "
+              "compare it with the lines above by hand")
+        return
+    info = read_training_info(folder) or read_training_info(os.path.dirname(folder))
+    remove_release(released, info, started, withdrawn, taken)
+    if os.path.exists(released):
+        print(f"checked {released}: nobody it learned from has withdrawn, or taken back a consent it needs, "
+              f"since its recordings were fetched on {started.date().isoformat()}")
+
+
+def remove_old_checkpoints(runs, erasures, withdrawn=None, now=None, keep_days=CHECKPOINT_DAYS, taken=None):
+    """
+    Cleans what quenya_tts.gcore brought back, in every <runs>/<run>:
+    - private/ (the checkpoint kept with --keep-checkpoint, which holds a volunteer's voice): deleted when the
+      run may hold the voice of someone whose account was deleted since, and in any case keep_days after the run;
+    - release/quenya_tts.pt (the model with its artificial voice): deleted when the run learned from someone who
+      has since withdrawn their consent. A model published from it must leave the project's pages too: that is
+      yours to do. After a deletion that was no withdrawal, a released model may stay.
+      It is also deleted when it was one that may be published (voice.json) and the run learned from someone who
+      has since taken back their consent to the publication of the models: however long ago that was, so that a
+      file prepared before is not published after. The samples made with it stay: audio may still be published.
+    A run says what it heard in training.json (in private/, or next to release/); one that does not counts as
+    having heard everyone. erasures, withdrawn, taken (models_taken): {volunteer id: time}.
+    """
+    if not os.path.isdir(runs):
+        return
+    now = now or datetime.datetime.now(datetime.timezone.utc)
+    for run in sorted(os.listdir(runs)):
+        folder = os.path.join(runs, run)
+        private = os.path.join(folder, "private")
+        released = os.path.join(folder, "release", RELEASE_FILE)
+        if not os.path.isdir(private) and not os.path.exists(released):
+            continue
+        started = run_started(folder)
+        if started is None:
+            print(f"!!! not checked {folder}: the folder name does not say when the run started; check it by hand")
+            continue
+        info = read_training_info(private) or read_training_info(folder)
+        if os.path.isdir(private):
+            if erasures and heard_since_deleted(info, erasures, started):
+                delete_folder(private, "the run is older than an erasure, so its checkpoint may hold an erased voice")
+            elif keep_days and now - started > datetime.timedelta(days=keep_days):
+                delete_folder(private, f"a kept checkpoint holds a volunteer's voice and is deleted after {keep_days} days")
+        remove_release(released, info, started, withdrawn, taken)
+
+
+def clean_up(bucket, output=None, runs=None, now=None, checkpoint_days=CHECKPOINT_DAYS, consents=None, download=True,
+             releases=()):
+    """
+    Applies what has changed on the site to everything local, and says what is left to do (the lines that start
+    with !!!): before any download, and by itself for the check command (download=False), which fetches no
+    recording. It deletes the local copies, corpus, models and kept checkpoints that hold the voice of someone
+    whose account was deleted, and the released model files that learned from someone who withdrew or took back
+    their consent to the publication of models. Before a download it also deletes the prepared corpus in any
+    case, and the mark of the earlier download: both are made again. consents: read_consents(bucket), if the
+    caller has them. releases: folders of releases kept outside `runs` (check_release). Returns {volunteer id:
+    time of the erasure}.
+    """
+    now = now or datetime.datetime.now(datetime.timezone.utc)
+    if download:
+        os.makedirs(output, exist_ok=True)
+    records = read_erasure_records(bucket)
+    erasures = read_erasures(bucket, records)
+    consents = read_consents(bucket) if consents is None else consents
+    for line in (unreadable_notices(records, now) + withdrawal_notices(records, now)
+                 + models_notices(consents, now, records=records)):
+        print(f"!!! {line}")
+    if output and os.path.isdir(output):
+        remove_erased(output, erasures, now)
+    if download:
+        remove_prepared(erasures)
+    else:
+        remove_erased_corpus(erasures)
+        remove_models(erasures)
+    if runs:
+        remove_old_checkpoints(runs, erasures, withdrawals(records), now, checkpoint_days, models_taken(consents, records))
+    for folder in releases:
+        check_release(folder, withdrawals(records), models_taken(consents, records))
+    # an earlier download's mark does not cover a new one
+    gate = os.path.join(output, GATE_FILE) if output and download else None
+    if gate and os.path.exists(gate):
+        os.remove(gate)
+    return erasures
+
+
+def models_agreed(consent):
+    """Whether the volunteer agreed to the publication of the models. Older consent records do not say: no."""
+    accepted = consent.get("accepted")
+    return isinstance(accepted, dict) and accepted.get("models") is True
+
+
+def consent_problem(consent, rules, for_models=False, erased_at=None, now=None):
+    """
+    Returns None if the consent allows using the volunteer's recordings, otherwise why not. erased_at: when
+    their account was deleted, if it was (UNKNOWN_TIME if its record does not say when). A consent from before
+    that is what an interrupted erasure left behind (the site finishes it at its next daily clean-up); only one
+    given after it is a new consent, and only if its time is one the site can have written: readable, and not
+    after `now` (said).
+    """
+    if erased_at == UNKNOWN_TIME:
+        return UNREADABLE_RECORD  # gone, and nothing says since when: no consent can be shown to be newer
+    if not consent:
+        return "their account was deleted" if erased_at else "no consent record"
+    if erased_at:
+        accepted_at = read_time(consent.get("accepted_at"))
+        came_back = accepted_at != UNKNOWN_TIME and accepted_at > erased_at and (now is None or said(accepted_at, now))
+        if not came_back:
+            return "their account was deleted"
+    if consent.get("licence") != "training-only":
+        return "the licence is not training-only"
+    version = consent.get("consent_version")
+    if not isinstance(version, str) or not CONSENT_VERSION.fullmatch(version):
+        return "their consent does not say which terms it was given to"
+    minimum = rules.get("consent_minimum_version")
+    # both are YYYY-MM-DD, so comparing the text compares the dates
+    if minimum and version < minimum:
+        return f"consent to the terms of {version}, older than {minimum}"
+    if for_models and not models_agreed(consent):
+        return "did not agree to the publication of the models"
+    return None
+
+
+def waiting_problem(recording, rules, now):
+    """Returns None if the recording was accepted long enough ago to train on, otherwise why not."""
+    try:
+        reviewed = parse_time(recording["reviewed_at"])
+    except (KeyError, TypeError, ValueError, AttributeError):
+        return "no date of acceptance"
+    if now - reviewed < datetime.timedelta(days=rules["recording_wait_days"]):
+        return f"accepted less than {rules['recording_wait_days']} days ago"
+    return None
 
 
 def speaker_name(volunteer, recording_id):
     return f"v{volunteer[:8]}_{recording_id}"
 
 
-def download(bucket, output, script=SCRIPT_TSV):
-    """Downloads every accepted recording's good lines. Returns [(folder, speaker, consent, recording, lines)]."""
-    os.makedirs(output, exist_ok=True)
-    remove_erased(bucket, output)
+def say_left_out(volunteer, reason):
+    """Prints why a volunteer is left out. (What the maintainer has to look at has its own line with !!!.)"""
+    print(f"left out volunteer {volunteer}: {reason}")
+
+
+def download(bucket, output, script=SCRIPT_TSV, for_training=False, for_models=False, runs=None, now=None,
+             checkpoint_days=CHECKPOINT_DAYS):
+    """
+    Downloads every accepted recording's good lines that may be used. Returns [(folder, speaker, consent,
+    recording, lines)]. for_training leaves out recordings still in their waiting time; for_models leaves out
+    volunteers who did not agree to the publication of the models.
+    """
+    now = now or datetime.datetime.now(datetime.timezone.utc)
+    consents = read_consents(bucket)
+    erasures = clean_up(bucket, output, runs, now, checkpoint_days, consents)
+    rules = read_rules(bucket)
+    # the rules this download followed, for the steps after it, which do not read the storage
+    write_json(os.path.join(output, "rules.json"), rules)
+    left_out, waiting = {}, {}
+    for volunteer in sorted(consents):
+        reason = consent_problem(consents[volunteer], rules, for_models, erasures.get(volunteer), now)
+        if reason:
+            left_out[volunteer] = reason
+            say_left_out(volunteer, reason)
     downloaded = []
-    for key, _ in sorted(bucket.keys("accepted/")):
-        _, volunteer, recording_id = key.split("/")
-        consent = bucket.read_json(f"volunteers/{volunteer}/consent.json")
-        recording = bucket.read_json(f"recordings/{volunteer}/{recording_id}/recording.json")
-        if not consent or not recording or recording.get("status") != "accepted":
-            continue  # erased since, or not accepted any more
-        good = sorted(line for line, review in recording.get("review", {}).items() if review.get("status") == "good")
+    fetching = set()
+    deleted_at = {}  # of those who are fetched: when their account was deleted, if it was (they came back since)
+    late = []  # the records of accounts deleted while this download ran
+    for volunteer, recording_id in accepted_markers(bucket):
+        if volunteer in left_out:
+            continue
+        if volunteer not in consents:
+            continue  # accepted while this download was under way: the next one takes it
+        if volunteer not in fetching:
+            # Looked at once more right before their recordings are fetched: someone who deleted their account
+            # since this download began is left out. The site writes the record of a deletion first, and a
+            # consent from before it is over, also while the storage still holds it.
+            record = bucket.read_object(f"erasures/{volunteer}.json")
+            theirs = isinstance(record, dict) and record.get("volunteer") == volunteer
+            erased_at = record_time(record) if theirs else erasures.get(volunteer)
+            consents[volunteer] = read_consent(bucket, volunteer)
+            reason = consent_problem(consents[volunteer], rules, for_models, erased_at, now)
+            if reason:
+                left_out[volunteer] = reason
+                say_left_out(volunteer, reason)
+                if theirs and erased_at != erasures.get(volunteer):
+                    late.append(record)
+                continue
+            fetching.add(volunteer)
+            deleted_at[volunteer] = erased_at
+        consent = consents[volunteer]
+        recording = bucket.read_object(f"recordings/{volunteer}/{recording_id}/recording.json")
+        if not isinstance(recording, dict):
+            if recording is not None:
+                print(f"!!! left out {volunteer}/{recording_id}: its recording.json is no JSON object. Look at it "
+                      "in the storage")
+            continue  # erased since, or not a recording as the site writes them
+        if recording.get("status") != "accepted":
+            continue  # not accepted any more
+        if deleted_at[volunteer] is not None:
+            # Of someone who came back after a deletion, only what they started since: the same rule as for the
+            # local copies (remove_erased). The site deletes what is older before it takes a new consent, so
+            # this is for a storage that holds what the site would not leave there.
+            started = read_time(recording.get("created_at"))
+            if not (said(started, now) and started > deleted_at[volunteer]):
+                print(f"!!! left out {volunteer}/{recording_id}: it is from before the volunteer's account was "
+                      "deleted, and still in the storage. Look at it there")
+                continue
+        if for_training:
+            reason = waiting_problem(recording, rules, now)
+            if reason:
+                waiting[reason] = waiting.get(reason, 0) + 1
+                continue
+        marks = recording.get("review")
+        marks = marks if isinstance(marks, dict) else {}
+        # a line's id becomes a file name here
+        odd = sorted(line for line in marks if not PLAIN_NAME.fullmatch(line))
+        if odd:
+            print(f"!!! left out {len(odd)} of the lines of {volunteer}/{recording_id}: {odd[0]!r} is not a line id")
+        good = sorted(line for line, mark in marks.items()
+                      if line not in odd and isinstance(mark, dict) and mark.get("status") == "good")
         folder = os.path.join(output, volunteer, recording_id)
         os.makedirs(folder, exist_ok=True)
         sizes = dict(bucket.keys(f"recordings/{volunteer}/{recording_id}/"))
@@ -195,21 +961,68 @@ def download(bucket, output, script=SCRIPT_TSV):
             if not (os.path.exists(local) and os.path.getsize(local) == sizes[remote]):
                 with open(local, "wb") as f:
                     f.write(bucket.read(remote))
-        with open(os.path.join(folder, "recording.json"), "w", encoding="utf8") as f:
-            json.dump(recording, f, indent=2, ensure_ascii=False)
+        write_json(os.path.join(folder, "recording.json"), recording)
         downloaded.append((folder, speaker_name(volunteer, recording_id), consent, recording, good))
+    for reason, count in sorted(waiting.items()):
+        print(f"left out {count} recording{'s' if count != 1 else ''}: {reason}")
+    # And once more when everything is fetched: someone who deleted their account, or took back a consent this
+    # download needs, while their own recordings were being fetched is taken out again, so that the mark of
+    # this download never lists them.
+    for volunteer in sorted(fetching):
+        record = bucket.read_object(f"erasures/{volunteer}.json")
+        theirs = isinstance(record, dict) and record.get("volunteer") == volunteer
+        erased_at = record_time(record) if theirs else erasures.get(volunteer)
+        reason = consent_problem(read_consent(bucket, volunteer), rules, for_models, erased_at, now)
+        if reason:
+            left_out[volunteer] = reason
+            say_left_out(volunteer, reason)
+            if theirs and erased_at != erasures.get(volunteer):
+                late.append(record)
+    downloaded = [entry for entry in downloaded
+                  if os.path.basename(os.path.dirname(os.path.normpath(entry[0]))) not in left_out]
+    # First the download folder and its list, which need nothing but this download: they hold exactly what may be
+    # used, whatever happens below. (remove_unused would delete the copies of an account deleted meanwhile too;
+    # remove_erased says what they are.)
+    gone = read_erasures(bucket, late) if late else {}
+    remove_erased(output, gone, now)
+    remove_unused(output, downloaded)
     write_volunteers(output, downloaded)
+    if late:
+        # what the start of this download did for every account deleted before it, for these too: what is left
+        # to do is said first, then the models and checkpoints go. (`now` is when this download began: it is
+        # taken to last less than the day that said() allows.)
+        for line in unreadable_notices(late, now) + withdrawal_notices(late, now):
+            print(f"!!! {line}")
+        remove_models(gone)
+        if runs:
+            remove_old_checkpoints(runs, gone, withdrawals(late), now, checkpoint_days, models_taken({}, late))
     return downloaded
 
 
 def write_volunteers(output, downloaded):
     """volunteers.tsv: one row per accepted recording, with how to credit the volunteer and how they share."""
+    # the rows first: the earlier list is not touched before the new one is whole
+    rows = [[os.path.relpath(folder, output), speaker, consent.get("credit_name") or "", consent.get("licence") or "",
+             consent.get("consent_version") or "", recording.get("session", ""), len(good),
+             "yes" if models_agreed(consent) else "no"]
+            for folder, speaker, consent, recording, good in downloaded]
     with open(os.path.join(output, "volunteers.tsv"), "w", encoding="utf8", newline="") as f:
         writer = csv.writer(f, delimiter="\t", lineterminator="\n")
-        writer.writerow(["folder", "speaker", "credit_name", "sharing", "consent_version", "session", "good_lines"])
-        for folder, speaker, consent, recording, good in downloaded:
-            writer.writerow([os.path.relpath(folder, output), speaker, consent.get("credit_name") or "",
-                             consent["licence"], consent["consent_version"], recording["session"], len(good)])
+        writer.writerow(["folder", "speaker", "credit_name", "sharing", "consent_version", "session", "good_lines",
+                         "models"])
+        writer.writerows(rows)
+
+
+def write_gate(output, now, accepted_seconds_total, downloaded=()):
+    """
+    The mark of a download that passed the training gate, with the recordings it may train on (their speaker
+    names): quenya_tts.train notes them in the model's training.json, and quenya_tts.publish refuses a model
+    that learned from other recordings than the download it is given. Returns its path, for prepare_corpus --gate.
+    """
+    path = os.path.abspath(os.path.join(output, GATE_FILE))
+    write_json(path, {"at": now.isoformat(), "accepted_minutes": round(accepted_seconds_total / 60, 1),
+                      "recordings": sorted(speaker for _, speaker, *_ in downloaded)})
+    return path
 
 
 def references(args):
@@ -233,13 +1046,32 @@ def references(args):
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Download accepted volunteer recordings, or upload reference readings.")
+    parser = argparse.ArgumentParser(description="Download accepted volunteer recordings, look at what has changed "
+                                                 "on the site without downloading, or upload reference readings.")
     parser.add_argument("--bucket", default=os.environ.get("STORAGE_BUCKET", "quenya-recordings"))
     commands = parser.add_subparsers(dest="command", required=True)
     get = commands.add_parser("download", help="download the accepted recordings")
     get.add_argument("-o", "--output", required=True, help="download folder, kept between runs")
-    get.add_argument("--for-training", action="store_true", help="refuse unless training is allowed now")
+    get.add_argument("--for-training", action="store_true",
+                     help="refuse unless training is allowed now, and leave out recordings still in their waiting time")
+    get.add_argument("--for-models", action="store_true",
+                     help="only volunteers who agreed to the publication of the models themselves")
+    get.add_argument("--runs", help="folder of quenya_tts.gcore runs: delete kept checkpoints and released models "
+                                    "that may hold the voice of someone who has left since")
+    get.add_argument("--checkpoint-days", type=int, default=CHECKPOINT_DAYS,
+                     help="with --runs: delete kept checkpoints of runs older than this many days (0: keep them)")
     get.add_argument("--script", default=SCRIPT_TSV)
+    look = commands.add_parser("check", help="fetch no recording: say who has left or taken a consent back (the "
+                                             "lines that start with !!!), and delete what is local and may no "
+                                             "longer be kept. Run it right before you publish anything")
+    look.add_argument("-o", "--output", help="the download folder, if this computer has one: copies of volunteers "
+                                             "whose account was deleted are deleted from it")
+    look.add_argument("--runs", help="folder of quenya_tts.gcore runs, as for download")
+    look.add_argument("--release", action="append", default=[], metavar="FOLDER",
+                      help="a release kept anywhere else (the folder with quenya_tts.pt and voice.json): its model "
+                           "file is judged like those in --runs, from the day its recordings were fetched. Can be "
+                           "given more than once")
+    look.add_argument("--checkpoint-days", type=int, default=CHECKPOINT_DAYS, help="as for download")
     ref = commands.add_parser("references", help="read a session with the TTS, for the site's Listen button")
     ref.add_argument("--session", type=int, required=True)
     ref.add_argument("-o", "--output", required=True)
@@ -253,19 +1085,42 @@ def main():
         references(args)
         return
     bucket = Bucket.from_environment(args.bucket)
+    now = datetime.datetime.now(datetime.timezone.utc)
+    if args.command == "check":
+        clean_up(bucket, args.output, args.runs, now, args.checkpoint_days, download=False, releases=args.release)
+        print("Checked: no recording was fetched. Every line above that starts with !!! is something left to do.")
+        return
     if args.for_training:
-        total = sum(accepted_seconds(bucket).values())
-        reason = training_gate(total, bucket.read_json("stats/milestones.json"),
-                               datetime.datetime.now(datetime.timezone.utc))
+        try:
+            total = sum(accepted_seconds(bucket).values())
+            reason = training_gate(total, bucket.read_json("stats/milestones.json"), now)
+        except Exception:
+            # what the gate reads cannot be read: the erasures apply all the same, then the error is shown
+            clean_up(bucket, args.output, args.runs, now, args.checkpoint_days)
+            raise
         if reason:
+            # the erasures apply even when training must wait
+            clean_up(bucket, args.output, args.runs, now, args.checkpoint_days)
             parser.exit(1, f"Training is not allowed yet: {reason}.\n")
-    downloaded = download(bucket, args.output, args.script)
-    for folder, speaker, _, recording, good in downloaded:
-        # quoted, so that the printed command is safe to run whatever the names in the bucket
-        print(shlex.join(["python", "-m", "quenya_tts.prepare_corpus", "--audio", str(folder), "--script",
-                          str(args.script), "--speaker", str(speaker), "--name", "Volunteers"]))
+    downloaded = download(bucket, args.output, args.script, args.for_training, args.for_models, args.runs, now,
+                          args.checkpoint_days)
+    gate = write_gate(args.output, now, total, downloaded) if args.for_training else None
+    for command in prepare_commands(downloaded, args.script, gate):
+        print(command)
     print(f"{len(downloaded)} accepted recordings in {args.output} (credits: volunteers.tsv)")
 
+
+def prepare_commands(downloaded, script, gate=None):
+    """The prepare_corpus call for each downloaded recording, with the mark of the gate when it passed."""
+    commands = []
+    for folder, speaker, _, _, _ in downloaded:
+        command = ["python", "-m", "quenya_tts.prepare_corpus", "--audio", str(folder), "--script", str(script),
+                   "--speaker", str(speaker), "--name", VOLUNTEERS]
+        if gate:
+            command += ["--gate", str(gate)]
+        # quoted, so that the printed command is safe to run whatever the names in the bucket
+        commands.append(shlex.join(command))
+    return commands
 
 if __name__ == "__main__":
     main()

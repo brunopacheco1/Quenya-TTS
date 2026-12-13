@@ -8,10 +8,20 @@ Rings*, Appendix E). It is IMS-Toucan's multilingual ToucanTTS model, fine-tuned
 ## Voice
 
 The model speaks with an **artificial voice**: a speaker embedding made by Toucan's voice generator, for a voice
-that does not exist. Before each release `quenya_tts.publish` checks that this voice does not sound like any
-volunteer whose recordings were used. Its speaker embedding must be less similar to each volunteer's than
-SpeechBrain's own same-speaker threshold (cosine 0.25). `voice.json` in the release records the voice, the
-highest similarity found and how many volunteers were compared.
+that does not exist. Before each release `quenya_tts.publish` checks twice that the model does not sound like
+any volunteer whose recordings were used:
+
+1. The artificial voice's speaker embedding must be less similar to each volunteer's than SpeechBrain's own
+   same-speaker threshold (cosine 0.25).
+2. The model then reads a few fixed Quenya sentences with that voice, and the speaker embedding of this audio,
+   what the model really sounds like, must also stay below the threshold for each volunteer. Otherwise the model
+   is not released.
+
+A release also needs enough volunteers, with no one making most of the speech, unless every volunteer agreed
+separately to a release with so few voices. `voice.json` in the release records the voice, the highest
+similarity found by each check, how many sentences were read, how many volunteers were compared and the largest
+share of the speech. These checks lower the risk that the model sounds like a volunteer; they do not prove that
+it cannot.
 
 A model still learns from every voice it hears. Given a sample of someone's voice (`--speaker`), it can imitate
 that person, as the pretrained Toucan model already can. The licence forbids doing so without their consent.
@@ -20,14 +30,18 @@ that person, as the pretrained Toucan model already can. The licence forbids doi
 
 - **Volunteer recordings** made on the [Quenya Voices](https://github.com/brunopacheco1/quenya-voices) site.
   Volunteers are invited, are 18 or older, record only their own voice, and consent to their recordings being
-  used to train openly published models. A reviewer accepts each recording before it is used. The recordings
-  themselves are never published, and a volunteer's erasure removes their recordings from every later training.
-  Models already released stay as they are.
+  used to train models and to publish audio made with them. They agree separately to the publication of a
+  model file itself, and a model file is published only if every volunteer in it agreed (`voice.json` says
+  whether this is so). A reviewer accepts each recording before it is used. The recordings
+  themselves are never published. When a volunteer deletes their account, their recordings are left out of every
+  later training, and a published model that learned from them is taken off the project's pages within one
+  month. Copies that other people already hold cannot be recalled: if you hold one, and the project's page says
+  the model was withdrawn at a volunteer's request, please delete it and use the current one.
 - Nothing else. `quenya_tts.publish` refuses a checkpoint whose `training.json` lists other corpora. The thesis
   recordings (Atanquesta, Glǽmscrafu) are for experiments only.
 
 Training starts only once the accepted recordings of all volunteers reach the minimum set on the site, and the
-first training waits 30 days after that.
+first training waits 30 days after that. Recordings accepted in the 30 days before a training are left out of it.
 
 ## Intended use
 
@@ -46,7 +60,8 @@ Every file the tools produce (`quenya_tts.read`, `record`, `compare`, `volunteer
 inaudible [AudioSeal](https://github.com/facebookresearch/audioseal) watermark with the 16-bit message `QT` (0x5154).
 WAV files also say in their metadata that they are AI-generated. This is the machine-readable marking that
 Article 50(2) of the EU AI Act (Regulation (EU) 2024/1689) asks of providers of systems that generate synthetic
-audio. To check a file:
+audio. The model file itself does not mark what other software makes with it: the marking is added by the
+project's tools after the model has spoken. To check a file:
 
 ```
 python -m quenya_tts.watermark check file.wav
@@ -66,5 +81,5 @@ Whoever publishes audio made with this model should also say, where people hear 
 
 The model weights are released under the licence in [MODEL_LICENSE.md](MODEL_LICENSE.md). The code is Apache-2.0
 ([LICENSE](LICENSE)). The volunteers who wish to be credited are listed in the release's credits, by the name
-they gave on the site. IMS-Toucan is by the Institute for Natural Language Processing (IMS), University of
+they gave on the site; a release that is already published keeps those names. IMS-Toucan is by the Institute for Natural Language Processing (IMS), University of
 Stuttgart. The original Quenya-TTS is by Annie Zhou (University of Groningen, 2024).

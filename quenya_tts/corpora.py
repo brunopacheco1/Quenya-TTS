@@ -9,14 +9,19 @@ import os
 
 from quenya_tts.toucan import CORPORA_DIR
 
+# The volunteers' corpus, and the mark that a gated download (quenya_tts.volunteers download --for-training) leaves
+# in it. quenya_tts.train refuses the volunteers' corpus without a recent mark.
+VOLUNTEERS = "Volunteers"
+GATE_FILE = "training-allowed.json"
 # Corpora whose terms allow publishing a model trained on them: the volunteer recordings, given for training
-PUBLIC_CORPORA = ["Volunteers"]
+PUBLIC_CORPORA = [VOLUNTEERS]
 # The thesis recordings: Atanquesta is CC BY-NC-SA 4.0, so models trained on these are for experiments only
 EXPERIMENTAL_CORPORA = ["Atanquesta", "Glaemscrafu"]
 
 
 def corpus_root(name):
-    return os.path.join(os.environ.get("QUENYA_CORPORA_DIR", os.path.join(CORPORA_DIR, "Quenya")), name)
+    # an empty QUENYA_CORPORA_DIR is no setting: it must not turn this into a folder of the current directory
+    return os.path.join(os.environ.get("QUENYA_CORPORA_DIR") or os.path.join(CORPORA_DIR, "Quenya"), name)
 
 
 def read_transcripts(name):
