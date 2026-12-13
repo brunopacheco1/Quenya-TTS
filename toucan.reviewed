@@ -1,0 +1,7 @@
+# The commit of IMS-Toucan (the toucan submodule) whose code was read for this project: the files that quenya_tts
+# reaches, for what they download, load, send and write. tests/test_toucan_pin.py fails when the submodule points
+# at another commit.
+#
+# To move the submodule: read what changed between the two commits in the files quenya_tts reaches, check
+# requirements.txt against toucan/requirements.txt, then put the new commit and the day here.
+3cc2094d9c7123336eda7e299ac0bc90319ca9ff 2026-12-13

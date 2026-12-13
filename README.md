@@ -8,7 +8,7 @@ Toucan is used as it is, without changes. Quenya text is turned into IPA by our 
 
 - **[quenya_g2p/](quenya_g2p)** turns Quenya text into IPA. It follows Third Age Quenya as described in Appendix E of The Lord of the Rings; the rules, and the choices made where sources disagree, are documented in [quenya_g2p/rules.py](quenya_g2p/rules.py). It is a small Python package with no dependencies, so other projects can use it too. Tests are in [tests/](tests).
 - **[quenya_tts/](quenya_tts)** connects it to Toucan: a reader that turns Quenya text into a WAV file, a training script, and the corpus loaders.
-- **[toucan/](toucan)** is IMS-Toucan as a git submodule, pinned to a commit of its `MassiveScaleToucan` branch. Updating Toucan means moving the submodule to a newer commit.
+- **[toucan/](toucan)** is IMS-Toucan as a git submodule, pinned to a commit of its `MassiveScaleToucan` branch. Updating Toucan means moving the submodule to a newer commit. [toucan.reviewed](toucan.reviewed) names the commit whose code was read for this project, and a test fails when the submodule points elsewhere: read what changed before you move it.
 
 There is no trained Quenya checkpoint yet. The 2024 thesis code, which was a modified copy of an older Toucan, is in this repository's git history before the move to this layout.
 
