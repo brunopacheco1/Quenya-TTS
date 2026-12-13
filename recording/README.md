@@ -1,7 +1,7 @@
 # Recording a voice
 
 A fine-tuned voice needs about 1 to 2 hours of one person reading Quenya clearly. [script.tsv](script.tsv)
-holds 2,500 lines for that, about 90 minutes of speech, in 25 sessions of 100 lines.
+holds 2,499 lines for that, about 90 minutes of speech, in 25 sessions: 24 of 100 lines and a last one of 99.
 
 ## What is in the script
 
@@ -80,5 +80,5 @@ python -m quenya_tts.train --gpu_id 0 --steps 5000
 
 `prepare_corpus` checks every take with the phone recogniser and leaves out the ones it hears very
 differently from the text (misreads, noise, a wrong file); `cuts.csv` in the corpus folder lists them.
-Recordings in `Volunteers` must be shared under CC BY 4.0 or CC0, so the model trained on them can be
-published.
+Recordings in `Volunteers` are given for training only, on the recording site: they are never published or
+shared.

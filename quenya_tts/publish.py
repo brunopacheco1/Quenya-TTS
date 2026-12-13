@@ -22,8 +22,10 @@ It also refuses:
   largest share of the speech (rules.json in the download), unless every volunteer agreed separately to a
   release with so few voices (--small-group-consent).
 
-voice.json in the release records the results, and whether the model file itself may be published: only if
-every volunteer in it agreed to the publication of models. Otherwise only audio made with it may be published.
+voice.json in the release records the results, and whether every volunteer in the model agreed to the
+publication of models (weights_may_be_published). That is one condition for publishing the model file. The
+other is the whole release test, whose last part (imitation from a short sample) is not built yet: until then
+only audio made with the model is published.
 
 Use the download the model was trained on (on the GPU machine, the run's own):
     python -m quenya_tts.volunteers download -o ~/volunteers --for-training
@@ -469,8 +471,9 @@ def main():
           "or taken a consent back, since. It fetches no recording, and deletes a model file that may no longer "
           "be published.")
     if weights_may_be_published:
-        print(f"The model file may be published, if you decide to: all {agreed} volunteers agreed to the "
-              "publication of models.")
+        print(f"All {agreed} volunteers agreed to the publication of models. Publish only audio for now: the "
+              "model file waits for the rest of the release test (imitation from a short sample), which this "
+              "tool does not run yet.")
     else:
         print(f"Only audio made with the model may be published, not the model file: {not_agreed} of "
               f"{len(downloaded)} volunteers did not agree to the publication of models.")
