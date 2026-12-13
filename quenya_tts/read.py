@@ -80,12 +80,16 @@ def silence_lead(wave, sr, lead_frames, total_frames, fade_seconds=0.01):
 
 def load_reader(model=None, speaker=None, device="cpu"):
     """Returns (tts, phonemize): a ToucanTTS interface with the Quenya settings, and the Quenya phonemizer."""
-    from quenya_tts.toucan import PROXY_LANGUAGE, QuenyaPhonemizer, setup_toucan
+    from quenya_tts.toucan import PROXY_LANGUAGE, QuenyaPhonemizer, setup_toucan, toucan_file
     setup_toucan()
     from InferenceInterfaces.ToucanTTSInterface import ToucanTTSInterface
+    from Utility.storage_config import MODEL_DIR
 
     phonemize = QuenyaPhonemizer(device=device)
-    tts = ToucanTTSInterface(device=device, tts_model_path=model, language=PROXY_LANGUAGE)
+    # Toucan would fetch its vocoder itself, and the pretrained model when none is named, at whatever version
+    # their repository holds that day. Both come from toucan_file instead: a fixed version, with its checksum.
+    tts = ToucanTTSInterface(device=device, tts_model_path=model or toucan_file("ToucanTTS.pt", MODEL_DIR),
+                             vocoder_model_path=toucan_file("Vocoder.pt", MODEL_DIR), language=PROXY_LANGUAGE)
     if speaker:
         tts.set_utterance_embedding(speaker)
     return tts, phonemize

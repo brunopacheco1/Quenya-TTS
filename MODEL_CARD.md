@@ -31,8 +31,10 @@ that person, as the pretrained Toucan model already can. The licence forbids doi
 - **Volunteer recordings** made on the [Quenya Voices](https://github.com/brunopacheco1/quenya-voices) site.
   Volunteers are invited, are 18 or older, record only their own voice, and consent to their recordings being
   used to train models and to publish audio made with them. They agree separately to the publication of a
-  model file itself, and a model file is published only if every volunteer in it agreed (`voice.json` says
-  whether this is so). A reviewer accepts each recording before it is used. The recordings
+  model file itself. The project publishes audio first; a model file is published only if every volunteer in
+  it agreed (`voice.json` says whether this is so) and once the model has passed the whole release test: the
+  two checks above and a third, still to be built, of how well the model imitates a volunteer from a short
+  sample. A reviewer accepts each recording before it is used. The recordings
   themselves are never published. When a volunteer deletes their account, their recordings are left out of every
   later training, and a published model that learned from them is taken off the project's pages within one
   month. Copies that other people already hold cannot be recalled: if you hold one, and the project's page says

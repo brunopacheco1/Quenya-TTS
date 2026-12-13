@@ -22,6 +22,8 @@ python -m quenya_g2p "Elen síla lúmenn' omentielvo"
 python -m unittest discover tests
 ```
 
+The tests also run on GitHub, for every pull request and every push to `ToucanTTS` ([.github/workflows/test.yml](.github/workflows/test.yml)). Without numpy and cryptography a part of them cannot run; [requirements-test.txt](requirements-test.txt) and [requirements-fetch.txt](requirements-fetch.txt) name the versions the workflow installs. One test needs the Toucan submodule and is skipped without it.
+
 To hear it, get Toucan and its requirements. Use Python 3.10 or 3.11, because some of Toucan's pinned packages do not install on newer versions. Toucan also needs espeak-ng (`brew install espeak-ng` on macOS, `apt install espeak-ng libportaudio2` on Debian or Ubuntu).
 
 ```
@@ -62,7 +64,7 @@ Recordings of whole texts (a poem, a prayer) can be turned into a corpus with `q
 python -m quenya_tts.prepare_corpus --audio recordings/ --texts texts/ --name Glaemscrafu
 ```
 
-To record a new voice, [recording/](recording) has a 2,500-line script (about 90 minutes of speech), a recorder that saves one file per line (`python -m quenya_tts.record`), and a guide on how to read. `prepare_corpus --script recording/script.tsv --speaker <name>` turns those files into a corpus. Volunteers record in their browser on the [recording site](https://github.com/brunopacheco1/quenya-voices) instead.
+To record a new voice, [recording/](recording) has a 2,499-line script (about 90 minutes of speech), a recorder that saves one file per line (`python -m quenya_tts.record`), and a guide on how to read. `prepare_corpus --script recording/script.tsv --speaker <name>` turns those files into a corpus. Volunteers record in their browser on the [recording site](https://github.com/brunopacheco1/quenya-voices) instead.
 
 Training needs a CUDA GPU:
 
@@ -149,12 +151,12 @@ python -m quenya_tts.publish Models/ToucanTTS_Quenya/best.pt --voices ~/voluntee
 5. lets the model read six fixed Quenya sentences with that voice (the audio is not kept), and checks the speaker embedding of that audio in the same way. If it is at or above the threshold for any volunteer, it deletes the model file and stops;
 6. writes the model with the [model card](MODEL_CARD.md), the model licence (Open RAIL-M with use restrictions: no imitating real people), the volunteers' credits, and `voice.json`. `voice.json` holds the results of both checks, how many sentences were read, the number of volunteers, the largest share, whether `--small-group-consent` was used, how many volunteers agreed to the publication of models and how many did not, and `weights_may_be_published`.
 
-The last line `publish` prints says whether the model file may be published, or only audio made with it. All of it is as the recordings were fetched (`recordings_fetched_at` in `voice.json`). **Right before you publish anything**, audio or the model file, run `python -m quenya_tts.volunteers check --runs <your runs folder>` on your computer and read its lines that start with `!!!`: a volunteer may have deleted their account, or taken back their consent to the publication of the models, since the run fetched its recordings. It fetches no recording. If the model file you meant to publish is gone after it, that is why. For a release you keep anywhere else, add `--release <its folder>`: its model file is judged the same way, from the day its recordings were fetched (`voice.json`) and by the `training.json` next to it or one folder up; without one it counts as having heard everyone, so any withdrawal, or models consent taken back, since that day deletes the file, and the printed line says that it is not known whom the model learned from. Keep the run's `training.json` one folder above a release you keep elsewhere (never inside it: it is private), and the check is exact. The lines about a withdrawal stop after two months; a model file in `--runs` or `--release` is judged whatever its age.
+The last line `publish` prints says whether every volunteer agreed to the publication of models. Either way only audio is published for now: the model file waits for the rest of the release test. All of it is as the recordings were fetched (`recordings_fetched_at` in `voice.json`). **Right before you publish anything**, audio or the model file, run `python -m quenya_tts.volunteers check --runs <your runs folder>` on your computer and read its lines that start with `!!!`: a volunteer may have deleted their account, or taken back their consent to the publication of the models, since the run fetched its recordings. It fetches no recording. If the model file you meant to publish is gone after it, that is why. For a release you keep anywhere else, add `--release <its folder>`: its model file is judged the same way, from the day its recordings were fetched (`voice.json`) and by the `training.json` next to it or one folder up; without one it counts as having heard everyone, so any withdrawal, or models consent taken back, since that day deletes the file, and the printed line says that it is not known whom the model learned from. Keep the run's `training.json` one folder above a release you keep elsewhere (never inside it: it is private), and the check is exact. The lines about a withdrawal stop after two months; a model file in `--runs` or `--release` is judged whatever its age.
 
 What is published, and when:
 
 - **Audio made with the model** comes first.
-- **The model file** only when every volunteer in it agreed to the publication of models (`weights_may_be_published` in `voice.json`), the release checks passed, and you have decided to publish it. The site's Terms say the same.
+- **The model file** only later: when every volunteer in it agreed to the publication of models (`weights_may_be_published` in `voice.json`), the whole release test has passed on that model, and you have decided to publish it. The last part of the test, imitation from a short sample, is not built yet: until it is, no model file is published. The site's Terms and Privacy Notice say the same.
 
 The checks lower the risk that a model sounds like a volunteer; they do not prove that it cannot. They do not yet test how well the model imitates a volunteer from a short sample.
 
