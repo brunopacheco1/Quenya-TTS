@@ -1,12 +1,16 @@
 """Tests for quenya_tts.volunteers with an in-memory, encrypted bucket (no storage account needed)."""
 
+import argparse
 import base64
 import contextlib
 import datetime
 import io
 import json
 import os
+import shutil
+import sys
 import tempfile
+import types
 import unittest
 from unittest import mock
 
@@ -1596,6 +1600,113 @@ class DamagedRecordsTest(LocalFolders):
                 self.assertEqual(self.tsv_rows()[1:], [], "and the list no longer names them")
                 self.assertIn(f"!!! volunteer {VOLUNTEER} withdrew their consent on 2026-12-11", printed.getvalue(),
                               "what is left to do was said before the deleting that failed")
+
+
+class ReferencesTest(unittest.TestCase):
+    """The readings for Listen: made without the storage settings, uploaded without the reader."""
+
+    def setUp(self):
+        self.folder = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.folder, True)
+        self.script = os.path.join(self.folder, "script.tsv")
+        with open(self.script, "w", encoding="utf8") as f:
+            f.write("id\ttext\tsource\tgloss\ns01_001\tAlla!\tbook\t\ns01_002\tAiya!\tbook\t\ns02_001\tMára.\tbook\t\n")
+        self.out = os.path.join(self.folder, "readings")
+
+    def arguments(self, **changes):
+        return argparse.Namespace(**{"script": self.script, "session": 1, "output": self.out, "upload": False,
+                                     "model": None, "device": "cpu", "bucket": "test", **changes})
+
+    def reading(self, line_id, content=None):
+        """Writes a reading into the folder, or returns the one that is there."""
+        path = os.path.join(self.out, f"{line_id}.wav")
+        if content is not None:
+            os.makedirs(self.out, exist_ok=True)
+            with open(path, "wb") as f:
+                f.write(content)
+        with open(path, "rb") as f:
+            return f.read()
+
+    def reader(self, loaded):
+        """Stand-ins for the two modules that need Toucan and numpy: they note that the reader was loaded."""
+        def load_reader(model, device):
+            loaded.append((model, device))
+            return "tts", lambda text: f"<{text}>"
+
+        def write_generated(path, wave, sr):
+            with open(path, "wb") as f:
+                f.write(wave)
+        return {"quenya_tts.read": types.SimpleNamespace(load_reader=load_reader,
+                                                          synthesize=lambda tts, phones: (phones.encode(), 24000)),
+                "quenya_tts.watermark": types.SimpleNamespace(write_generated=write_generated)}
+
+    def run_references(self, environment, modules, **changes):
+        printed = io.StringIO()
+        with mock.patch.dict(os.environ, environment, clear=True), mock.patch.dict(sys.modules, modules), \
+                contextlib.redirect_stdout(printed):
+            return volunteers.references(self.arguments(**changes)), printed.getvalue()
+
+    def test_makes_only_the_readings_that_are_missing(self):
+        loaded = []
+        self.reading("s01_001", b"made before")
+        problem, printed = self.run_references({}, self.reader(loaded))
+        self.assertIsNone(problem)
+        self.assertEqual(loaded, [(None, "cpu")])
+        self.assertEqual(self.reading("s01_001"), b"made before")
+        self.assertEqual(self.reading("s01_002"), "<Aiya!>".encode())
+        self.assertFalse(os.path.exists(os.path.join(self.out, "s02_001.wav")), "another session")
+        self.assertIn("s01_002: Aiya!", printed)
+        self.assertNotIn("s01_001", printed)
+
+    def test_loads_no_reader_when_every_reading_is_there(self):
+        loaded = []
+        self.reading("s01_001", b"one")
+        self.reading("s01_002", b"two")
+        problem, printed = self.run_references({}, self.reader(loaded))
+        self.assertIsNone(problem)
+        self.assertEqual(loaded, [])
+        self.assertIn("nothing to make", printed)
+
+    def test_makes_no_reading_where_the_keys_of_the_storage_are_set(self):
+        for environment in ({"STORAGE_KEY": "k"}, {"STORAGE_SECRET_ACCESS_KEY": "s"}):
+            loaded = []
+            problem, _ = self.run_references(environment, self.reader(loaded))
+            self.assertIn("made without the storage settings", problem)
+            self.assertIn(list(environment)[0], problem)
+            self.assertEqual(loaded, [], "the reader is not loaded next to the keys")
+            self.assertFalse(os.path.exists(self.out))
+
+    def test_uploads_what_is_there_and_loads_no_reader(self):
+        self.reading("s01_001", b"one")
+        self.reading("s01_002", b"two")
+        sent = {}
+        bucket = types.SimpleNamespace(write=lambda key, data, kind: sent.update({key: (data, kind)}))
+        # None: importing either module would fail, as on a computer that has only requirements-fetch.txt
+        modules = {"quenya_tts.read": None, "quenya_tts.watermark": None}
+        with mock.patch.object(volunteers.Bucket, "from_environment", return_value=bucket):
+            problem, printed = self.run_references({"STORAGE_KEY": "k", "STORAGE_SECRET_ACCESS_KEY": "s"}, modules,
+                                                   upload=True)
+        self.assertIsNone(problem)
+        self.assertEqual(sent, {"reference/s01_001.wav": (b"one", "audio/wav"),
+                                "reference/s01_002.wav": (b"two", "audio/wav")})
+        self.assertIn("uploaded s01_002: Aiya!", printed)
+
+    def test_uploads_nothing_while_a_reading_is_missing(self):
+        self.reading("s01_001", b"one")
+        with mock.patch.object(volunteers.Bucket, "from_environment", side_effect=AssertionError("no storage needed")):
+            problem, _ = self.run_references({"STORAGE_KEY": "k"}, {"quenya_tts.read": None}, upload=True)
+        self.assertIn("1 of the 2 readings of session 1 are not in", problem)
+        self.assertIn("the first is s01_002", problem)
+        self.assertIn("--upload makes no reading", problem)
+
+    def test_the_command_ends_with_what_went_wrong(self):
+        complaint = io.StringIO()
+        command = ["volunteers", "references", "--session", "1", "-o", self.out, "--script", self.script, "--upload"]
+        with mock.patch("sys.argv", command), contextlib.redirect_stderr(complaint), \
+                self.assertRaises(SystemExit) as ended:
+            volunteers.main()
+        self.assertEqual(ended.exception.code, 1)
+        self.assertIn("2 of the 2 readings of session 1 are not in", complaint.getvalue())
 
 
 if __name__ == "__main__":

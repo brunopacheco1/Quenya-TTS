@@ -83,7 +83,12 @@ may train on; the printed prepare_corpus calls copy it into the corpus, quenya_t
 corpus without it and notes the list in the model's training.json, and quenya_tts.publish refuses a model that
 was trained on other recordings than the download it is given.
 
-Upload reference readings for Listen (needs the reader's requirements):
+Reference readings for Listen, in two steps that never share a process. Make them where the storage settings
+cannot be read (another computer, or another user of this one); this needs the reader's requirements:
+
+    python -m quenya_tts.volunteers references --session 1 -o ~/references
+
+Then upload them, with the storage settings; this loads no speech model and needs only requirements-fetch.txt:
 
     python -m quenya_tts.volunteers references --session 1 -o ~/references --upload
 """
@@ -1026,23 +1031,48 @@ def write_gate(output, now, accepted_seconds_total, downloaded=()):
 
 
 def references(args):
-    from quenya_tts.read import load_reader, synthesize
+    """
+    The readings behind the site's Listen button, for one session, in two steps that never share a process.
+    Without --upload it makes the readings that are not in the output folder yet: that loads the reader (Toucan,
+    its packages and its model files), and is refused where the storage's keys are set. With --upload it sends the
+    readings that are there to the storage: that needs the storage settings, and loads no reader. Returns what
+    went wrong, or None.
+    """
     from quenya_tts.record import session_lines
-    from quenya_tts.watermark import write_generated
 
     lines = session_lines(args.script, args.session)
-    os.makedirs(args.output, exist_ok=True)
-    tts, phonemize = load_reader(model=args.model, device=args.device)
-    bucket = Bucket.from_environment(args.bucket) if args.upload else None
-    for line_id, text, _ in lines:
-        path = os.path.join(args.output, f"{line_id}.wav")
-        if not os.path.exists(path):
-            wave, sr = synthesize(tts, phonemize(text))
-            write_generated(path, wave, sr)
-        if bucket:
-            with open(path, "rb") as f:
+    paths = {line_id: os.path.join(args.output, f"{line_id}.wav") for line_id, _, _ in lines}
+    missing = [line_id for line_id, path in paths.items() if not os.path.exists(path)]
+    if args.upload:
+        if missing:
+            return (f"{len(missing)} of the {len(lines)} readings of session {args.session} are not in "
+                    f"{args.output} (the first is {missing[0]}). Make them first, without --upload, where the "
+                    "storage settings cannot be read: --upload makes no reading and loads no speech model.")
+        bucket = Bucket.from_environment(args.bucket)
+        for line_id, text, _ in lines:
+            with open(paths[line_id], "rb") as f:
                 bucket.write(f"reference/{line_id}.wav", f.read(), "audio/wav")
-        print(f"{line_id}: {text}")
+            print(f"uploaded {line_id}: {text}")
+        return None
+    held = toucan.storage_secrets_set()
+    if held:
+        return (f"{' and '.join(held)} {'is' if len(held) == 1 else 'are'} set in this shell. The readings are "
+                "made without the storage settings, in another shell, as another user or on another computer, "
+                "and uploaded afterwards with --upload.")
+    os.makedirs(args.output, exist_ok=True)
+    if not missing:
+        print(f"Every reading of session {args.session} is in {args.output} already: nothing to make. To make "
+              "them again, use a new folder.")
+        return None
+    from quenya_tts.read import load_reader, synthesize
+    from quenya_tts.watermark import write_generated
+    tts, phonemize = load_reader(model=args.model, device=args.device)
+    for line_id, text, _ in lines:
+        if line_id in missing:
+            wave, sr = synthesize(tts, phonemize(text))
+            write_generated(paths[line_id], wave, sr)
+            print(f"{line_id}: {text}")
+    return None
 
 
 def main():
@@ -1072,17 +1102,21 @@ def main():
                            "file is judged like those in --runs, from the day its recordings were fetched. Can be "
                            "given more than once")
     look.add_argument("--checkpoint-days", type=int, default=CHECKPOINT_DAYS, help="as for download")
-    ref = commands.add_parser("references", help="read a session with the TTS, for the site's Listen button")
+    ref = commands.add_parser("references", help="read a session with the TTS, for the site's Listen button: "
+                                                 "first make the readings, then upload them with --upload")
     ref.add_argument("--session", type=int, required=True)
-    ref.add_argument("-o", "--output", required=True)
-    ref.add_argument("--upload", action="store_true", help="also upload them to the bucket")
+    ref.add_argument("-o", "--output", required=True, help="the folder of the readings")
+    ref.add_argument("--upload", action="store_true",
+                     help="upload the readings that are in the folder (it makes none, and needs the storage settings)")
     ref.add_argument("--script", default=SCRIPT_TSV)
     ref.add_argument("--model", default=None, help="ToucanTTS checkpoint (default: the pretrained model)")
     ref.add_argument("--device", default="cpu")
     args = parser.parse_args()
 
     if args.command == "references":
-        references(args)
+        problem = references(args)
+        if problem:
+            parser.exit(1, f"{problem}\n")
         return
     bucket = Bucket.from_environment(args.bucket)
     now = datetime.datetime.now(datetime.timezone.utc)
