@@ -30,7 +30,7 @@ alias_free_torch~=0.0.6
 dotwiz==0.4.0
 transphone==1.5.3
 phonepiece==1.4.2
-geopy==2.4.1
+geopy==2.5.0
 einops==0.7.0
 datasets~=2.10.1
 pandas~=1.5.0
