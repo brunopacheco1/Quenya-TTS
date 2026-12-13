@@ -54,6 +54,17 @@ def toucan_file(name, cache_dir):
     return path
 
 
+# The settings that open the site's storage (quenya_tts.volunteers takes them from the environment). Toucan, its
+# packages and the model files it loads are not started in a process that has them: they are far more code than
+# the few pinned packages that fetch and upload (requirements-fetch.txt), and they need none of these settings.
+STORAGE_SECRETS = ("STORAGE_KEY", "STORAGE_SECRET_ACCESS_KEY")
+
+
+def storage_secrets_set():
+    """The names of the storage's secret settings that this process has in its environment."""
+    return [name for name in STORAGE_SECRETS if os.environ.get(name)]
+
+
 def setup_toucan(change_dir=False):
     """
     Makes Toucan's modules importable and points its storage at this repository's Models/ and Corpora/.
@@ -61,7 +72,14 @@ def setup_toucan(change_dir=False):
     Toucan imports its modules by top-level name (Preprocessing, Modules, Utility, ...) and reads a few
     files by paths relative to its own folder, so training also needs change_dir=True. Call this before
     importing anything from Toucan, and turn user paths into absolute paths before changing directory.
+
+    It refuses in a process that holds the storage's keys (STORAGE_SECRETS).
     """
+    held = storage_secrets_set()
+    if held:
+        sys.exit(f"{' and '.join(held)} {'is' if len(held) == 1 else 'are'} set in this shell, and Toucan is not "
+                 "loaded next to the keys of the storage. Run this in a shell, as a user or on a computer that "
+                 "does not have them.")
     if not os.path.exists(os.path.join(TOUCAN_DIR, "Preprocessing", "TextFrontend.py")):
         sys.exit(f"IMS-Toucan not found in {TOUCAN_DIR}. Run: git submodule update --init")
     # Toucan and the torch version it pins trigger deprecation notices (torch.load weights_only, weight_norm)
