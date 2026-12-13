@@ -18,3 +18,9 @@ updates:
     directory: /
     schedule:
       interval: monthly
+
+  # The actions of the test workflow are pinned to a commit: this proposes their new versions.
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: monthly

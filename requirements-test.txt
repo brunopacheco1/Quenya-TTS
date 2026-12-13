@@ -1,0 +1,16 @@
+# What the tests need besides requirements-fetch.txt (boto3 and cryptography): numpy at the version the training
+# uses (requirements.txt), and PyYAML and soundfile, which let two more tests run. Exact versions, each with the
+# SHA-256 of its files on PyPI, as in requirements-fetch.txt: the test workflow installs both files with
+# --require-hashes and --only-binary :all:, so pip refuses a package that changed on PyPI and runs no build code.
+#
+# The hashes cover the Linux x86-64 wheels for Python 3.10 and 3.11 (the workflow and the training machine use
+# 3.11). To update: see requirements-fetch.txt.
+numpy==1.23.5 \
+    --hash=sha256:5e05b1c973a9f858c74367553e236f287e749465f773328c8ef31abe18f691e1 \
+    --hash=sha256:58f545efd1108e647604a1b5aa809591ccd2540f468a880bedb97247e72db387
+PyYAML==6.0.4 \
+    --hash=sha256:88a089e6424a8a256321270620d5a4328ad5227fb2061b07d33f596894336914 \
+    --hash=sha256:622aa875fa6533f25fedcffe23079357d65a690d462200afed5d8e9d0e01ebee
+soundfile==0.12.1 \
+    --hash=sha256:2dc3685bed7187c072a46ab4ffddd38cef7de9ae5eb05c03df2ad569cf4dacbc \
+    --hash=sha256:074247b771a181859d2bc1f98b5ebf6d5153d2c397b86ee9e29ba602a8dfe2a6
