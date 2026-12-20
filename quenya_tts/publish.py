@@ -23,9 +23,10 @@ It also refuses:
   release with so few voices (--small-group-consent).
 
 voice.json in the release records the results, and whether every volunteer in the model agreed to the
-publication of models (weights_may_be_published). That is one condition for publishing the model file. The
-other is the whole release test, whose last part (imitation from a short sample) is not built yet: until then
-only audio made with the model is published.
+publication of models (weights_may_be_published). That is one condition for publishing the model. The other
+is the whole release test, whose last part (imitation from a short sample) is not built yet. The model and audio
+made with it are published together, and nothing made with it before: until the whole test has passed, nothing
+is published.
 
 Use the download the model was trained on (on the GPU machine, the run's own):
     python -m quenya_tts.volunteers download -o ~/volunteers --for-training
@@ -471,11 +472,11 @@ def main():
           "or taken a consent back, since. It fetches no recording, and deletes a model file that may no longer "
           "be published.")
     if weights_may_be_published:
-        print(f"All {agreed} volunteers agreed to the publication of models. Publish only audio for now: the "
-              "model file waits for the rest of the release test (imitation from a short sample), which this "
-              "tool does not run yet.")
+        print(f"All {agreed} volunteers agreed to the publication of models. Publish nothing yet: the model "
+              "and audio made with it are published together, once the rest of the release test (imitation "
+              "from a short sample), which this tool does not run yet, has passed.")
     else:
-        print(f"Only audio made with the model may be published, not the model file: {not_agreed} of "
+        print(f"Publish nothing made with this model, neither the model file nor audio: {not_agreed} of "
               f"{len(downloaded)} volunteers did not agree to the publication of models.")
 
 
