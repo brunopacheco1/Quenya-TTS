@@ -307,7 +307,9 @@ class DownloadTest(LocalFolders):
 
     def test_for_models_keeps_only_volunteers_who_agreed_to_publishing_the_models(self):
         agreed = {"own_voice": True, "training": True, "terms": True}
-        for accepted, kept in [(None, False), ({**agreed, "models": False}, False), ({**agreed, "models": True}, True)]:
+        single = {"own_voice": True, "open_model": True, "terms": True}  # the one consent of 2026-12-20
+        for accepted, kept in [(None, False), ({**agreed, "models": False}, False), ({**agreed, "models": True}, True),
+                               (single, True)]:
             with self.subTest(accepted=accepted):
                 record = consent(accepted=accepted) if accepted else consent()
                 site = accepted_site({f"volunteers/{VOLUNTEER}/consent.json": (record, {})})

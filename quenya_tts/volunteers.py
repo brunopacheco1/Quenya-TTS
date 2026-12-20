@@ -823,9 +823,13 @@ def clean_up(bucket, output=None, runs=None, now=None, checkpoint_days=CHECKPOIN
 
 
 def models_agreed(consent):
-    """Whether the volunteer agreed to the publication of the models. Older consent records do not say: no."""
+    """
+    Whether the volunteer agreed to the publication of the models. From the terms of 2026-12-20 the one consent
+    is to training a public model (open_model); up to 2026-12-19 it was a box of its own (models), which could be
+    taken back. Older consent records do not say: no.
+    """
     accepted = consent.get("accepted")
-    return isinstance(accepted, dict) and accepted.get("models") is True
+    return isinstance(accepted, dict) and (accepted.get("open_model") is True or accepted.get("models") is True)
 
 
 def consent_problem(consent, rules, for_models=False, erased_at=None, now=None):
