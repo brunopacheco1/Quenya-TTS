@@ -60,7 +60,8 @@ recorded are skipped, so you can stop at any time and go on later with the same 
 recording for half a second after you press Enter, so the last sound is not cut off, and warns you when a
 take is too loud, too quiet, or already sounding at its very start or still sounding at its very end (wait a
 moment after Enter before you speak, and after you finish before you press Enter). Use
-`--device` to pick the microphone (`python -m sounddevice` lists them).
+`--device` to pick the microphone (`python -m sounddevice` lists them). The line you hear with `l` is read only
+by a published model: the pretrained Toucan model, never a model this project trained.
 
 Any other tool works too, as long as each line ends up in its own file named by its id.
 

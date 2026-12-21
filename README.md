@@ -142,7 +142,7 @@ python -m quenya_tts.volunteers download -o ~/volunteers --for-training   # add 
 python -m quenya_tts.publish Models/ToucanTTS_Quenya/best.pt --voices ~/volunteers -o release/
 ```
 
-The first command needs the storage settings; the second loads Toucan. Run them in two shells: Toucan, its packages and its model files are not loaded in a process that has the storage's keys, and `read`, `train` and `publish` stop and say so if `STORAGE_KEY` or `STORAGE_SECRET_ACCESS_KEY` is set. The same holds for the readings behind the site's *Listen* button: `volunteers references` makes them without the storage settings, and `volunteers references --upload` sends them afterwards, without loading a speech model.
+The first command needs the storage settings; the second loads Toucan. Run them in two shells: Toucan, its packages and its model files are not loaded in a process that has the storage's keys, and `read`, `train` and `publish` stop and say so if `STORAGE_KEY` or `STORAGE_SECRET_ACCESS_KEY` is set. The same holds for the readings behind the site's *Listen* button: `volunteers references` makes them without the storage settings, and `volunteers references --upload` sends them afterwards, without loading a speech model. These readings, and the line the recorder reads when you press `l`, are made only with a published model: the pretrained Toucan model, never a model this project trained, so neither command takes `--model`.
 
 `publish` compares the model with the volunteers in `--voices`, so that folder must be the download the model was trained on. `python -m quenya_tts.publish --precheck --voices ~/volunteers` runs the checks that need no model (2 and 3 below), before any training. It:
 

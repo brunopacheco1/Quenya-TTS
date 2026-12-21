@@ -1,9 +1,14 @@
 """Tests for the helpers of recording/build_script.py (no Eldamo data needed)."""
 
+import contextlib
 import importlib.util
+import io
 import os
+import sys
 import tempfile
+import types
 import unittest
+from unittest import mock
 
 _PATH = os.path.join(os.path.dirname(__file__), "..", "recording", "build_script.py")
 _SPEC = importlib.util.spec_from_file_location("build_script", _PATH)
@@ -76,6 +81,35 @@ class TakeCheckTest(unittest.TestCase):
         self.assertIn("very end", level_warning(np.concatenate([quiet, voice]), sr))
         self.assertIn("very start", level_warning(np.concatenate([voice, quiet]), sr))
         self.assertIn("clipped", level_warning(np.ones(sr), sr))
+
+
+class ListenTest(unittest.TestCase):
+    """The l = listen reading: only a published model reads, the pretrained one, never one this project trained."""
+
+    def test_the_recorder_takes_no_model(self):
+        from quenya_tts import record
+        complaint = io.StringIO()
+        with tempfile.TemporaryDirectory() as folder:
+            command = ["record", "--session", "1", "-o", folder, "--model", "Models/ToucanTTS_Quenya/best.pt"]
+            with mock.patch("sys.argv", command), contextlib.redirect_stderr(complaint), \
+                    self.assertRaises(SystemExit) as ended:
+                record.main()
+        self.assertEqual(ended.exception.code, 2)
+        self.assertIn("unrecognized arguments: --model", complaint.getvalue())
+
+    def test_listen_loads_the_pretrained_model(self):
+        from quenya_tts.record import Reference
+        loaded, played = [], []
+
+        def load_reader(model, device):
+            loaded.append((model, device))
+            return "tts", lambda text: f"<{text}>"
+        reader = types.SimpleNamespace(load_reader=load_reader, synthesize=lambda tts, phones: (phones, 24000))
+        sd = types.SimpleNamespace(play=lambda wave, sr: played.append((wave, sr)), wait=lambda: None)
+        with mock.patch.dict(sys.modules, {"quenya_tts.read": reader}), contextlib.redirect_stdout(io.StringIO()):
+            Reference("cpu").play(sd, "Alla!")
+        self.assertEqual(loaded, [(None, "cpu")], "no model path reaches the reader")
+        self.assertEqual(played, [("<Alla!>", 24000)])
 
 
 if __name__ == "__main__":

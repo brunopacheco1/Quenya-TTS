@@ -83,12 +83,15 @@ may train on; the printed prepare_corpus calls copy it into the corpus, quenya_t
 corpus without it and notes the list in the model's training.json, and quenya_tts.publish refuses a model that
 was trained on other recordings than the download it is given.
 
-Reference readings for Listen, in two steps that never share a process. Make them where the storage settings
-cannot be read (another computer, or another user of this one); this needs the reader's requirements:
+Reference readings for Listen, in two steps that never share a process. They are made only with a published
+model: the pretrained multilingual Toucan model, never a model this project trained, so the command
+takes no checkpoint. Make them where the storage settings cannot be read (another computer, or another user of
+this one); this needs the reader's requirements:
 
     python -m quenya_tts.volunteers references --session 1 -o ~/references
 
-Then upload them, with the storage settings; this loads no speech model and needs only requirements-fetch.txt:
+Then upload them, with the storage settings; this loads no speech model and needs only requirements-fetch.txt. It
+uploads whatever is in the folder, so put nothing else there, and make the readings in a new folder:
 
     python -m quenya_tts.volunteers references --session 1 -o ~/references --upload
 """
@@ -1038,9 +1041,10 @@ def references(args):
     """
     The readings behind the site's Listen button, for one session, in two steps that never share a process.
     Without --upload it makes the readings that are not in the output folder yet: that loads the reader (Toucan,
-    its packages and its model files), and is refused where the storage's keys are set. With --upload it sends the
-    readings that are there to the storage: that needs the storage settings, and loads no reader. Returns what
-    went wrong, or None.
+    its packages and its model files), and is refused where the storage's keys are set. The readings are made only
+    with a published model: the pretrained model, never a model this project trained. With --upload
+    it sends the readings that are there to the storage: that needs the storage settings, and loads no reader.
+    Returns what went wrong, or None.
     """
     from quenya_tts.record import session_lines
 
@@ -1070,7 +1074,7 @@ def references(args):
         return None
     from quenya_tts.read import load_reader, synthesize
     from quenya_tts.watermark import write_generated
-    tts, phonemize = load_reader(model=args.model, device=args.device)
+    tts, phonemize = load_reader(model=None, device=args.device)  # the pretrained model only
     for line_id, text, _ in lines:
         if line_id in missing:
             wave, sr = synthesize(tts, phonemize(text))
@@ -1107,13 +1111,15 @@ def main():
                            "given more than once")
     look.add_argument("--checkpoint-days", type=int, default=CHECKPOINT_DAYS, help="as for download")
     ref = commands.add_parser("references", help="read a session with the TTS, for the site's Listen button: "
-                                                 "first make the readings, then upload them with --upload")
+                                                 "first make the readings, then upload them with --upload. They "
+                                                 "are made only with a published model: the pretrained model, "
+                                                 "never a model this project trained")
     ref.add_argument("--session", type=int, required=True)
     ref.add_argument("-o", "--output", required=True, help="the folder of the readings")
     ref.add_argument("--upload", action="store_true",
-                     help="upload the readings that are in the folder (it makes none, and needs the storage settings)")
+                     help="upload the readings that are in the folder, whatever made them (it makes none, and needs "
+                          "the storage settings): keep only what the command made there")
     ref.add_argument("--script", default=SCRIPT_TSV)
-    ref.add_argument("--model", default=None, help="ToucanTTS checkpoint (default: the pretrained model)")
     ref.add_argument("--device", default="cpu")
     args = parser.parse_args()
 

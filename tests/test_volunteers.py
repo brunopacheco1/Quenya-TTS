@@ -1617,7 +1617,7 @@ class ReferencesTest(unittest.TestCase):
 
     def arguments(self, **changes):
         return argparse.Namespace(**{"script": self.script, "session": 1, "output": self.out, "upload": False,
-                                     "model": None, "device": "cpu", "bucket": "test", **changes})
+                                     "device": "cpu", "bucket": "test", **changes})
 
     def reading(self, line_id, content=None):
         """Writes a reading into the folder, or returns the one that is there."""
@@ -1709,6 +1709,18 @@ class ReferencesTest(unittest.TestCase):
             volunteers.main()
         self.assertEqual(ended.exception.code, 1)
         self.assertIn("2 of the 2 readings of session 1 are not in", complaint.getvalue())
+
+    def test_takes_no_model(self):
+        """Only a published model makes the readings: the pretrained one, never one this project trained."""
+        complaint = io.StringIO()
+        command = ["volunteers", "references", "--session", "1", "-o", self.out, "--script", self.script,
+                   "--model", "Models/ToucanTTS_Quenya/best.pt"]
+        with mock.patch("sys.argv", command), contextlib.redirect_stderr(complaint), \
+                self.assertRaises(SystemExit) as ended:
+            volunteers.main()
+        self.assertEqual(ended.exception.code, 2)
+        self.assertIn("unrecognized arguments: --model", complaint.getvalue())
+        self.assertFalse(os.path.exists(self.out), "nothing was made")
 
 
 if __name__ == "__main__":

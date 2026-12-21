@@ -6,6 +6,9 @@ the output folder. Lines already recorded there are skipped, so you can stop at 
 Before recording you can hear the line read by the TTS (quenya_tts.read), to check the pronunciation; after
 each take you can listen to it, redo it or keep it. See recording/README.md for how to read.
 
+The TTS reads the line only with a published model: the pretrained multilingual Toucan model, never a model
+this project trained, so the recorder takes no checkpoint.
+
 Keys (press Enter after each):
     Enter   start recording; Enter again to stop
     l       listen to the line read by the TTS (the first time loads the model, which takes a while)
@@ -71,17 +74,17 @@ def record_take(sd, samplerate, device):
 
 
 class Reference:
-    """Reads lines with quenya_tts.read, loading the model only when first asked."""
+    """Reads lines with quenya_tts.read and the pretrained model, loading it only when first asked."""
 
-    def __init__(self, model, device):
-        self.model, self.device, self.reader, self.cache = model, device, None, {}
+    def __init__(self, device):
+        self.device, self.reader, self.cache = device, None, {}
 
     def play(self, sd, text):
         if text not in self.cache:
             from quenya_tts.read import load_reader, synthesize
             if self.reader is None:
                 print("  loading the TTS model...")
-                self.reader = load_reader(model=self.model, device=self.device)
+                self.reader = load_reader(model=None, device=self.device)  # the pretrained model only
             tts, phonemize = self.reader
             self.cache[text] = synthesize(tts, phonemize(text))
         wave, sr = self.cache[text]
@@ -96,14 +99,14 @@ def main():
     parser.add_argument("-o", "--output", required=True, help="folder for the WAV files")
     parser.add_argument("--samplerate", type=int, default=48000)
     parser.add_argument("--device", default=None, help="input device name or number (see: python -m sounddevice)")
-    parser.add_argument("--model", default=None, help="ToucanTTS checkpoint for listening (default: the pretrained model)")
-    parser.add_argument("--tts_device", default="cpu", help="cpu, cuda or mps, for listening")
+    parser.add_argument("--tts_device", default="cpu",
+                        help="cpu, cuda or mps, for listening (always with the pretrained model)")
     args = parser.parse_args()
 
     import sounddevice as sd
     import soundfile
 
-    reference = Reference(os.path.abspath(args.model) if args.model else None, args.tts_device)
+    reference = Reference(args.tts_device)
     os.makedirs(args.output, exist_ok=True)
     lines = session_lines(args.script, args.session)
     todo = [line for line in lines if not os.path.exists(os.path.join(args.output, f"{line[0]}.wav"))]
