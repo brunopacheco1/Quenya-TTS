@@ -2,7 +2,7 @@
 Builds the recording script (recording/script.tsv) for a volunteer voice.
 
 The script mixes four kinds of lines, all in Third Age spelling:
-- book: the recorded lines of the Ma Quetilyë Quenya? book (audio/parande_N/SCRIPT.md), recorded first
+- book: the recorded lines of the Ma Quetelyë Quenya? book (audio/parande_N/SCRIPT.md), recorded first
   because the book needs them anyway;
 - phrase: short attested Quenya phrases from Eldamo;
 - words: attested Quenya words from Eldamo, four to a line; verbs as the 1st person aorist (tirin, valtan);
@@ -20,7 +20,7 @@ Eldamo (https://eldamo.org) is © Paul Strack, CC BY 4.0. Get the data file from
 https://raw.githubusercontent.com/pfstrack/eldamo/master/src/data/eldamo-data.xml
 
 Example, from the repository root:
-    python recording/build_script.py --eldamo eldamo-data.xml --book ../ma-quetelye-quenya/audio
+    python -m recording.build_script --eldamo eldamo-data.xml --book ../ma-quetelye-quenya/audio
 """
 
 import argparse

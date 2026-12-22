@@ -83,12 +83,15 @@ may train on; the printed prepare_corpus calls copy it into the corpus, quenya_t
 corpus without it and notes the list in the model's training.json, and quenya_tts.publish refuses a model that
 was trained on other recordings than the download it is given.
 
-Reference readings for Listen, in two steps that never share a process. Make them where the storage settings
-cannot be read (another computer, or another user of this one); this needs the reader's requirements:
+Reference readings for Listen, in two steps that never share a process. They are made only with a published
+model: the pretrained multilingual Toucan model, never a model this project trained, so the command
+takes no checkpoint. Make them where the storage settings cannot be read (another computer, or another user of
+this one); this needs the reader's requirements:
 
     python -m quenya_tts.volunteers references --session 1 -o ~/references
 
-Then upload them, with the storage settings; this loads no speech model and needs only requirements-fetch.txt:
+Then upload them, with the storage settings; this loads no speech model and needs only requirements-fetch.txt. It
+uploads whatever is in the folder, so put nothing else there, and make the readings in a new folder:
 
     python -m quenya_tts.volunteers references --session 1 -o ~/references --upload
 """
@@ -305,12 +308,11 @@ def read_erasure_records(bucket):
     return records
 
 
-def read_erasures(bucket, records=None):
+def read_erasures(records):
     """
-    Returns {volunteer id: time of the erasure} from the site's erasures/ records. A record that does not say
+    Returns {volunteer id: time of the erasure} from read_erasure_records. A record that does not say
     its time readably gives UNKNOWN_TIME: the account is gone all the same, and nothing here stops for it.
     """
-    records = read_erasure_records(bucket) if records is None else records
     return {record["volunteer"]: record_time(record) for record in records}
 
 
@@ -708,8 +710,8 @@ def remove_release(released, info, started, withdrawn, taken):
         os.remove(released)
         print(f"!!! deleted {released}: {learned} since taken back their "
               "consent to the publication of models, so this file may not be published any more. If you "
-              "published it, take it down too. Audio made with it may stay; a model file to publish needs a "
-              "training from a download with --for-models.")
+              "published it, take it down too. Audio already published with it may stay; publish nothing else made "
+              "with it. A model file to publish needs a training from a download with --for-models.")
 
 
 def check_release(folder, withdrawn, taken):
@@ -757,7 +759,8 @@ def remove_old_checkpoints(runs, erasures, withdrawn=None, now=None, keep_days=C
       yours to do. After a deletion that was no withdrawal, a released model may stay.
       It is also deleted when it was one that may be published (voice.json) and the run learned from someone who
       has since taken back their consent to the publication of the models: however long ago that was, so that a
-      file prepared before is not published after. The samples made with it stay: audio may still be published.
+      file prepared before is not published after. The samples made with it stay on this computer; audio already
+      published with the model may stay, and nothing else made with it is published.
     A run says what it heard in training.json (in private/, or next to release/); one that does not counts as
     having heard everyone. erasures, withdrawn, taken (models_taken): {volunteer id: time}.
     """
@@ -799,7 +802,7 @@ def clean_up(bucket, output=None, runs=None, now=None, checkpoint_days=CHECKPOIN
     if download:
         os.makedirs(output, exist_ok=True)
     records = read_erasure_records(bucket)
-    erasures = read_erasures(bucket, records)
+    erasures = read_erasures(records)
     consents = read_consents(bucket) if consents is None else consents
     for line in (unreadable_notices(records, now) + withdrawal_notices(records, now)
                  + models_notices(consents, now, records=records)):
@@ -883,7 +886,7 @@ def say_left_out(volunteer, reason):
     print(f"left out volunteer {volunteer}: {reason}")
 
 
-def download(bucket, output, script=SCRIPT_TSV, for_training=False, for_models=False, runs=None, now=None,
+def download(bucket, output, for_training=False, for_models=False, runs=None, now=None,
              checkpoint_days=CHECKPOINT_DAYS):
     """
     Downloads every accepted recording's good lines that may be used. Returns [(folder, speaker, consent,
@@ -903,30 +906,37 @@ def download(bucket, output, script=SCRIPT_TSV, for_training=False, for_models=F
             left_out[volunteer] = reason
             say_left_out(volunteer, reason)
     downloaded = []
-    fetching = set()
     deleted_at = {}  # of those who are fetched: when their account was deleted, if it was (they came back since)
     late = []  # the records of accounts deleted while this download ran
+
+    def look_again(volunteer):
+        """
+        Reads a volunteer's record of a deletion and their consent once more, and leaves them out if their recordings
+        may not be used any more. The site writes the record of a deletion first, and a consent from before it is
+        over, also while the storage still holds it. Returns (consent, when their account was deleted, if it was).
+        """
+        record = bucket.read_object(f"erasures/{volunteer}.json")
+        theirs = isinstance(record, dict) and record.get("volunteer") == volunteer
+        erased_at = record_time(record) if theirs else erasures.get(volunteer)
+        consent = read_consent(bucket, volunteer)
+        reason = consent_problem(consent, rules, for_models, erased_at, now)
+        if reason:
+            left_out[volunteer] = reason
+            say_left_out(volunteer, reason)
+            if theirs and erased_at != erasures.get(volunteer):
+                late.append(record)
+        return consent, erased_at
+
     for volunteer, recording_id in accepted_markers(bucket):
         if volunteer in left_out:
             continue
         if volunteer not in consents:
             continue  # accepted while this download was under way: the next one takes it
-        if volunteer not in fetching:
-            # Looked at once more right before their recordings are fetched: someone who deleted their account
-            # since this download began is left out. The site writes the record of a deletion first, and a
-            # consent from before it is over, also while the storage still holds it.
-            record = bucket.read_object(f"erasures/{volunteer}.json")
-            theirs = isinstance(record, dict) and record.get("volunteer") == volunteer
-            erased_at = record_time(record) if theirs else erasures.get(volunteer)
-            consents[volunteer] = read_consent(bucket, volunteer)
-            reason = consent_problem(consents[volunteer], rules, for_models, erased_at, now)
-            if reason:
-                left_out[volunteer] = reason
-                say_left_out(volunteer, reason)
-                if theirs and erased_at != erasures.get(volunteer):
-                    late.append(record)
+        if volunteer not in deleted_at:
+            # right before their recordings are fetched: someone who left since this download began is left out
+            consents[volunteer], erased_at = look_again(volunteer)
+            if volunteer in left_out:
                 continue
-            fetching.add(volunteer)
             deleted_at[volunteer] = erased_at
         consent = consents[volunteer]
         recording = bucket.read_object(f"recordings/{volunteer}/{recording_id}/recording.json")
@@ -977,22 +987,14 @@ def download(bucket, output, script=SCRIPT_TSV, for_training=False, for_models=F
     # And once more when everything is fetched: someone who deleted their account, or took back a consent this
     # download needs, while their own recordings were being fetched is taken out again, so that the mark of
     # this download never lists them.
-    for volunteer in sorted(fetching):
-        record = bucket.read_object(f"erasures/{volunteer}.json")
-        theirs = isinstance(record, dict) and record.get("volunteer") == volunteer
-        erased_at = record_time(record) if theirs else erasures.get(volunteer)
-        reason = consent_problem(read_consent(bucket, volunteer), rules, for_models, erased_at, now)
-        if reason:
-            left_out[volunteer] = reason
-            say_left_out(volunteer, reason)
-            if theirs and erased_at != erasures.get(volunteer):
-                late.append(record)
+    for volunteer in sorted(deleted_at):
+        look_again(volunteer)
     downloaded = [entry for entry in downloaded
                   if os.path.basename(os.path.dirname(os.path.normpath(entry[0]))) not in left_out]
     # First the download folder and its list, which need nothing but this download: they hold exactly what may be
     # used, whatever happens below. (remove_unused would delete the copies of an account deleted meanwhile too;
     # remove_erased says what they are.)
-    gone = read_erasures(bucket, late) if late else {}
+    gone = read_erasures(late)
     remove_erased(output, gone, now)
     remove_unused(output, downloaded)
     write_volunteers(output, downloaded)
@@ -1038,9 +1040,10 @@ def references(args):
     """
     The readings behind the site's Listen button, for one session, in two steps that never share a process.
     Without --upload it makes the readings that are not in the output folder yet: that loads the reader (Toucan,
-    its packages and its model files), and is refused where the storage's keys are set. With --upload it sends the
-    readings that are there to the storage: that needs the storage settings, and loads no reader. Returns what
-    went wrong, or None.
+    its packages and its model files), and is refused where the storage's keys are set. The readings are made only
+    with a published model: the pretrained model, never a model this project trained. With --upload
+    it sends the readings that are there to the storage: that needs the storage settings, and loads no reader.
+    Returns what went wrong, or None.
     """
     from quenya_tts.record import session_lines
 
@@ -1070,7 +1073,7 @@ def references(args):
         return None
     from quenya_tts.read import load_reader, synthesize
     from quenya_tts.watermark import write_generated
-    tts, phonemize = load_reader(model=args.model, device=args.device)
+    tts, phonemize = load_reader(model=None, device=args.device)  # the pretrained model only
     for line_id, text, _ in lines:
         if line_id in missing:
             wave, sr = synthesize(tts, phonemize(text))
@@ -1107,13 +1110,15 @@ def main():
                            "given more than once")
     look.add_argument("--checkpoint-days", type=int, default=CHECKPOINT_DAYS, help="as for download")
     ref = commands.add_parser("references", help="read a session with the TTS, for the site's Listen button: "
-                                                 "first make the readings, then upload them with --upload")
+                                                 "first make the readings, then upload them with --upload. They "
+                                                 "are made only with a published model: the pretrained model, "
+                                                 "never a model this project trained")
     ref.add_argument("--session", type=int, required=True)
     ref.add_argument("-o", "--output", required=True, help="the folder of the readings")
     ref.add_argument("--upload", action="store_true",
-                     help="upload the readings that are in the folder (it makes none, and needs the storage settings)")
+                     help="upload the readings that are in the folder, whatever made them (it makes none, and needs "
+                          "the storage settings): keep only what the command made there")
     ref.add_argument("--script", default=SCRIPT_TSV)
-    ref.add_argument("--model", default=None, help="ToucanTTS checkpoint (default: the pretrained model)")
     ref.add_argument("--device", default="cpu")
     args = parser.parse_args()
 
@@ -1140,7 +1145,7 @@ def main():
             # the erasures apply even when training must wait
             clean_up(bucket, args.output, args.runs, now, args.checkpoint_days)
             parser.exit(1, f"Training is not allowed yet: {reason}.\n")
-    downloaded = download(bucket, args.output, args.script, args.for_training, args.for_models, args.runs, now,
+    downloaded = download(bucket, args.output, args.for_training, args.for_models, args.runs, now,
                           args.checkpoint_days)
     gate = write_gate(args.output, now, total, downloaded) if args.for_training else None
     for command in prepare_commands(downloaded, args.script, gate):

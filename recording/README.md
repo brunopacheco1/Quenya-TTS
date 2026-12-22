@@ -7,7 +7,7 @@ holds 2,499 lines for that, about 90 minutes of speech, in 25 sessions: 24 of 10
 
 | Kind | Lines | Source |
 |---|---|---|
-| `book` | 81 | the recordings of *Ma Quetilyë Quenya?* (`audio/parande_N/SCRIPT.md`), first, because the book needs them anyway |
+| `book` | 81 | the recordings of *Ma Quetelyë Quenya?* (`audio/parande_N/SCRIPT.md`), first, because the book needs them anyway |
 | `eldamo` | about 900 | short attested phrases, and attested words four to a line (verbs as *tirin* "I watch", *valtan* "I excite") |
 | `sentence` | about 1,500 | short sentences from attested words with simple, regular grammar: *I cirya ná ninquë.* *Ma i cirya ná ninquë?* *Cenin i cirya.* *I cirya ar i elen.* The words are attested; the sentences are made up and often odd, which does not matter for training |
 
@@ -60,7 +60,8 @@ recorded are skipped, so you can stop at any time and go on later with the same 
 recording for half a second after you press Enter, so the last sound is not cut off, and warns you when a
 take is too loud, too quiet, or already sounding at its very start or still sounding at its very end (wait a
 moment after Enter before you speak, and after you finish before you press Enter). Use
-`--device` to pick the microphone (`python -m sounddevice` lists them).
+`--device` to pick the microphone (`python -m sounddevice` lists them). The line you hear with `l` is read only
+by a published model: the pretrained Toucan model, never a model this project trained.
 
 Any other tool works too, as long as each line ends up in its own file named by its id.
 
@@ -71,14 +72,17 @@ Volunteers can record in their browser instead, with nothing to install, on the 
 take, submissions and review. `python -m quenya_tts.volunteers download` brings the accepted recordings back here
 for `prepare_corpus`.
 
-## Training on the recordings
+## Training on your own recordings
 
 ```
-python -m quenya_tts.prepare_corpus --audio ~/recordings --script recording/script.tsv --speaker bruno --name Volunteers
-python -m quenya_tts.train --gpu_id 0 --steps 5000
+python -m quenya_tts.prepare_corpus --audio ~/recordings --script recording/script.tsv --speaker bruno --name Bruno
+python -m quenya_tts.train --gpu_id 0 --corpora Bruno --steps 5000
 ```
 
 `prepare_corpus` checks every take with the phone recogniser and leaves out the ones it hears very
-differently from the text (misreads, noise, a wrong file); `cuts.csv` in the corpus folder lists them.
-Recordings in `Volunteers` are given for training only, on the recording site: they are never published or
-shared.
+differently from the text (misreads, noise, a wrong file); `cuts.csv` in the corpus folder lists every take and
+says which were kept.
+
+A model trained like this is for experiments: `quenya_tts.publish` refuses it. The corpus name `Volunteers`
+is only for recordings downloaded from the recording site; the main [README](../README.md#training) says how
+to train on those.
