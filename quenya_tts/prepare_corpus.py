@@ -24,8 +24,12 @@ Needs the reader's requirements plus transformers, like quenya_tts.compare:
 
 Example, from the repository root:
     python -m quenya_tts.prepare_corpus --audio ~/glaemscrafu --texts ~/glaemscrafu/texts --name Glaemscrafu
-    python -m quenya_tts.prepare_corpus --audio ~/recordings --script recording/script.tsv --speaker bruno --name Volunteers \
+    python -m quenya_tts.prepare_corpus --audio ~/volunteers/<volunteer>/<recording> --script recording/script.tsv \
+        --speaker v<first 8 characters of volunteer>_<recording> --name Volunteers \
         --gate ~/volunteers/training-allowed.json
+
+Only a recording from a quenya_tts.volunteers download goes into the Volunteers corpus. The commands that
+quenya_tts.volunteers prints look like the second one.
 """
 
 import argparse
@@ -85,8 +89,15 @@ def download_problem(audio, name):
     Why this folder may not become a corpus of this name, or None. A recording from a quenya_tts.volunteers
     download (it has the site's recording.json) belongs in the Volunteers corpus and nowhere else: only that
     corpus is cleaned after an erasure, and only that one needs the mark of a gated download to be trained on.
+    Nothing else goes into the Volunteers corpus: what is in it counts as the volunteers' recordings, and those
+    are never trained together with the thesis recordings.
     """
-    from quenya_tts.corpora import VOLUNTEERS
+    from quenya_tts.corpora import VOLUNTEERS, name_problem
+    if name_problem(name):
+        return name_problem(name)
+    if name == VOLUNTEERS and not os.path.exists(os.path.join(audio, "recording.json")):
+        return ("only a volunteer's recording from a quenya_tts.volunteers download goes into the corpus "
+                f"\"{VOLUNTEERS}\"; give this one a name of its own (--name)")
     if name != VOLUNTEERS and os.path.exists(os.path.join(audio, "recording.json")):
         return (f"{audio} is a volunteer's recording from the site: it can only go into the corpus "
                 f"\"{VOLUNTEERS}\" (--name {VOLUNTEERS})")
@@ -174,10 +185,15 @@ def main():
         with open(transcript_path, encoding="utf8") as f:
             earlier = [line.rstrip("\n").split("|", 1) for line in f if "|" in line]
     write_transcript(transcript_path, [row for row in earlier if row[0] not in done] + kept)
-    with open(os.path.join(root, "cuts.csv"), "w", encoding="utf8", newline="") as f:
+    cuts_path = os.path.join(root, "cuts.csv")
+    earlier_cuts = []
+    if os.path.exists(cuts_path):
+        with open(cuts_path, encoding="utf8", newline="") as f:
+            earlier_cuts = [row for row in list(csv.reader(f))[1:] if row and row[0] not in done]
+    with open(cuts_path, "w", encoding="utf8", newline="") as f:
         writer = csv.writer(f)
         writer.writerow(["file", "start_s", "end_s", "per", "kept", "text", "heard"])
-        writer.writerows(report)
+        writer.writerows(earlier_cuts + report)
     seconds = sum(float(row[2]) - float(row[1]) for row in report if row[4] == "yes")
     print(f"{len(kept)} clips, {seconds / 60:.1f} minutes, in {root} (details in cuts.csv)")
 

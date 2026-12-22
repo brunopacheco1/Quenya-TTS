@@ -30,24 +30,30 @@ that person, as the pretrained Toucan model already can. The licence forbids doi
 
 - **Volunteer recordings** made on the [Quenya Voices](https://github.com/brunopacheco1/quenya-voices) site.
   Volunteers are invited, are 18 or older, record only their own voice, and consent to their recordings being
-  used to train a public model that anyone can use (on the site's terms of 2026-12-19 and before, the
-  publication of a model file was a separate consent). The model and audio made with it are published
-  together, and nothing made with it before: only if every volunteer in it agreed (`voice.json` says whether
-  this is so) and once the model has passed the whole release test: the two checks above and a third, still to
-  be built, of how well the model imitates a volunteer from a short sample. A reviewer accepts each recording before it is used. The recordings
-  themselves are never published. When a volunteer deletes their account, their recordings are left out of every
-  later training, and a published model that learned from them is taken off the project's pages within one
-  month. Copies that other people already hold cannot be recalled: if you hold one, and the project's page says
-  the model was withdrawn at a volunteer's request, please delete it and use the current one.
-- Nothing else. `quenya_tts.publish` refuses a checkpoint whose `training.json` lists other corpora. The thesis
-  recordings (Atanquesta, Glǽmscrafu) are for experiments only.
+  used to train a public model that anyone can use. (On the site's terms of 2026-12-19 and before, the
+  publication of a model file was a separate consent.) A reviewer accepts each recording before it is used. The
+  recordings themselves are never published.
+- **When a model is published.** The model and audio made with it are published together, and nothing made with
+  it before. Every volunteer in it must have agreed (`voice.json` says whether this is so), and the model must
+  have passed the whole release test: the two checks above, and a third, still to be built, of how well it
+  imitates a volunteer from a short sample. Three more things are needed before it is published: a data
+  protection review of the results, with a qualified opinion (the CNPD, Luxembourg's data protection authority, is
+  consulted first if the risk is still judged high); an e-mail to every volunteer in the model who still has an account, at least 30
+  days ahead, with the results, the date and how to withdraw; and a new decision to publish.
+- **When a volunteer deletes their account**, their recordings are left out of every later training, and a
+  published model that learned from them is taken off the project's pages within one month. Copies that other
+  people already hold cannot be recalled. If you hold one, and the project's page says the model was withdrawn at
+  a volunteer's request, please delete it and use the current one.
+- **Nothing else.** `quenya_tts.publish` refuses a checkpoint whose `training.json` lists other corpora. The thesis
+  recordings (Atanquesta, Glǽmscrafu) are for experiments only, and are never trained together with the
+  volunteers' recordings.
 
 Training starts only once the accepted recordings of all volunteers reach the minimum set on the site, and the
 first training waits 30 days after that. Recordings accepted in the 30 days before a training are left out of it.
 
 ## Intended use
 
-Reading Quenya aloud: audio for the book *Ma Quetilyë Quenya?*, learners' pronunciation practice, and other
+Reading Quenya aloud: audio for the book *Ma Quetelyë Quenya?*, learners' pronunciation practice, and other
 Quenya projects.
 
 ## Uses that are not allowed
@@ -83,5 +89,5 @@ Whoever publishes audio made with this model should also say, where people hear 
 
 The model weights are released under the licence in [MODEL_LICENSE.md](MODEL_LICENSE.md). The code is Apache-2.0
 ([LICENSE](LICENSE)). The volunteers who wish to be credited are listed in the release's credits, by the name
-they gave on the site; a release that is already published keeps those names. IMS-Toucan is by the Institute for Natural Language Processing (IMS), University of
-Stuttgart. The original Quenya-TTS is by Annie Zhou (University of Groningen, 2024).
+they gave on the site; a release that is already published keeps those names. IMS-Toucan is by the Institute for
+Natural Language Processing (IMS), University of Stuttgart. The original Quenya-TTS is by Annie Zhou (University of Groningen, 2024).

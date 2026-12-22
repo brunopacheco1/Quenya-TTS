@@ -316,7 +316,8 @@ def main():
     parser.add_argument("reference", help="the reference recording (wav, mp3, flac, ...)")
     parser.add_argument("--text", required=True, help="the text, one line per line, in the order it is spoken")
     parser.add_argument("-o", "--output", default="comparisons/latest", help="folder for the report, plots and WAVs")
-    parser.add_argument("--segments", help="CSV with start_s,end_s per line (as written to segments.csv) instead of cutting at pauses")
+    parser.add_argument("--segments",
+                        help="cut the reference at the times in this CSV (start_s,end_s per line, as written to segments.csv)")
     parser.add_argument("--cut", choices=["phones", "pauses"], default="phones",
                         help="find the lines where the recogniser hears their phones (default), or at the longest pauses")
     parser.add_argument("--top_db", type=float, default=35, help="how far below the peak counts as silence when cutting lines")

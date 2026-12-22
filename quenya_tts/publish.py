@@ -23,10 +23,9 @@ It also refuses:
   release with so few voices (--small-group-consent).
 
 voice.json in the release records the results, and whether every volunteer in the model agreed to the
-publication of models (weights_may_be_published). That is one condition for publishing the model. The other
-is the whole release test, whose last part (imitation from a short sample) is not built yet. The model and audio
-made with it are published together, and nothing made with it before: until the whole test has passed, nothing
-is published.
+publication of models (weights_may_be_published). That is one condition for publishing the model. This tool does
+not check the others: they are listed in README.md, under "What is published, and when". The model and audio made
+with it are published together, and nothing made with it before.
 
 Use the download the model was trained on (on the GPU machine, the run's own):
     python -m quenya_tts.volunteers download -o ~/volunteers --for-training
@@ -137,22 +136,13 @@ def wav_seconds(path):
         return f.getnframes() / f.getframerate()
 
 
-def listed_recordings(folder):
-    """The recording folders ("<volunteer>/<recording>") the last download listed in volunteers.tsv, or None."""
+def listed(folder):
+    """The rows of volunteers.tsv, one per recording the last download listed, or None without that file."""
     path = os.path.join(folder, "volunteers.tsv")
     if not os.path.exists(path):
         return None
     with open(path, encoding="utf8", newline="") as f:
-        return {os.path.normpath(row["folder"]) for row in csv.DictReader(f, delimiter="\t")}
-
-
-def listed_speakers(folder):
-    """The speaker names of the recordings the last download listed in volunteers.tsv, or None without that file."""
-    path = os.path.join(folder, "volunteers.tsv")
-    if not os.path.exists(path):
-        return None
-    with open(path, encoding="utf8", newline="") as f:
-        return {row["speaker"] for row in csv.DictReader(f, delimiter="\t")}
+        return list(csv.DictReader(f, delimiter="\t"))
 
 
 def fetched_at(folder):
@@ -175,10 +165,11 @@ def recordings_problem(info, folder):
     if not trained:
         return ("its training.json does not say which volunteer recordings it was trained on; train it after "
                 "\"python -m quenya_tts.volunteers download --for-training\"")
-    listed = listed_speakers(folder)
-    if listed is None:
+    rows = listed(folder)
+    if rows is None:
         return f"{folder} has no volunteers.tsv: it is not a quenya_tts.volunteers download"
-    only_model, only_download = set(trained) - listed, listed - set(trained)
+    speakers = {row["speaker"] for row in rows}
+    only_model, only_download = set(trained) - speakers, speakers - set(trained)
     if only_model or only_download:
         return (f"it was not trained on the download in {folder}: {len(only_model)} recordings are in the model "
                 f"but not in the download, {len(only_download)} in the download but not in the model. Use the "
@@ -192,12 +183,13 @@ def speech_seconds(folder):
     still hold recordings that the last download left out (and so were not trained on): only those it listed in
     volunteers.tsv count, so that they cannot make the group look larger than it is.
     """
-    listed = listed_recordings(folder)
+    rows = listed(folder)
+    used = None if rows is None else {os.path.normpath(row["folder"]) for row in rows}
     seconds = {}
     for volunteer in sorted(os.listdir(folder)):
         for recording in sorted(glob.glob(os.path.join(folder, volunteer, "*", ""))):
             recording = os.path.normpath(os.path.relpath(recording, folder))
-            if listed is not None and recording not in listed:
+            if used is not None and recording not in used:
                 continue
             for path in glob.glob(os.path.join(folder, recording, "*.wav")):
                 seconds[volunteer] = seconds.get(volunteer, 0.0) + wav_seconds(path)
@@ -254,24 +246,17 @@ def models_agreement(folder, volunteers):
     with any row that does not say "yes", counts as not agreed.
     """
     answers = {}
-    path = os.path.join(folder, "volunteers.tsv")
-    if os.path.exists(path):
-        with open(path, encoding="utf8", newline="") as f:
-            for row in csv.DictReader(f, delimiter="\t"):
-                volunteer = os.path.normpath(row["folder"]).split(os.sep)[0]
-                agreed = (row.get("models") or "").strip().lower() == "yes"
-                answers[volunteer] = answers.get(volunteer, True) and agreed
+    for row in listed(folder) or []:
+        volunteer = os.path.normpath(row["folder"]).split(os.sep)[0]
+        agreed = (row.get("models") or "").strip().lower() == "yes"
+        answers[volunteer] = answers.get(volunteer, True) and agreed
     agreed = sum(1 for volunteer in volunteers if answers.get(volunteer, False))
     return agreed, len(volunteers) - agreed
 
 
 def credit_names(folder):
     """The names volunteers gave to be credited by, from the download's volunteers.tsv, sorted and without repeats."""
-    path = os.path.join(folder, "volunteers.tsv")
-    if not os.path.exists(path):
-        return []
-    with open(path, encoding="utf8", newline="") as f:
-        return sorted({row["credit_name"].strip() for row in csv.DictReader(f, delimiter="\t") if row["credit_name"].strip()})
+    return sorted({row["credit_name"].strip() for row in listed(folder) or [] if row["credit_name"].strip()})
 
 
 def cosine(a, b):
@@ -441,9 +426,10 @@ def main():
 
     for name in RELEASE_FILES:
         shutil.copy(os.path.join(REPO_DIR, name), output)
+    names = credit_names(args.voices)
     with open(os.path.join(output, "CREDITS.txt"), "w", encoding="utf8") as f:
-        f.write("Voices: the volunteers of Quenya Voices, among them\n")
-        f.writelines(f"- {name}\n" for name in credit_names(args.voices))
+        f.write(f"Voices: the volunteers of Quenya Voices{', among them' if names else ''}\n")
+        f.writelines(f"- {name}\n" for name in names)
     weights_may_be_published = agreed > 0 and not_agreed == 0
     with open(os.path.join(output, "voice.json"), "w", encoding="utf8") as f:
         json.dump({"voice": f"Toucan embedding GAN, voice {index}", "volunteers_compared": len(volunteers),
@@ -472,9 +458,10 @@ def main():
           "or taken a consent back, since. It fetches no recording, and deletes a model file that may no longer "
           "be published.")
     if weights_may_be_published:
-        print(f"All {agreed} volunteers agreed to the publication of models. Publish nothing yet: the model "
-              "and audio made with it are published together, once the rest of the release test (imitation "
-              "from a short sample), which this tool does not run yet, has passed.")
+        print(f"All {agreed} volunteers agreed to the publication of models. Publish nothing yet, neither the model "
+              "nor audio made with it: this tool does not check the other conditions. They are listed in README.md, "
+              "under \"What is published, and when\". One of them, the test of imitation from a short sample, is not "
+              "built yet.")
     else:
         print(f"Publish nothing made with this model, neither the model file nor audio: {not_agreed} of "
               f"{len(downloaded)} volunteers did not agree to the publication of models.")

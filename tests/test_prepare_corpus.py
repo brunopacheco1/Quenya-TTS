@@ -1,12 +1,14 @@
 """Tests for the file handling of quenya_tts.prepare_corpus (no audio packages needed)."""
 
+import io
 import os
 import tempfile
 import unittest
+from unittest import mock
 
+from quenya_tts import prepare_corpus
 from quenya_tts.prepare_corpus import (clip_name, copy_gate, download_problem, pair_files, pair_script, read_lines,
-                                      read_script,
-                                      write_transcript)
+                                      read_script, write_transcript)
 
 
 class PairFilesTest(unittest.TestCase):
@@ -83,9 +85,21 @@ class VolunteersOnlyTest(unittest.TestCase):
     def test_a_recording_from_the_site_only_goes_into_the_volunteers_corpus(self):
         with tempfile.TemporaryDirectory() as audio:
             self.assertIsNone(download_problem(audio, "Glaemscrafu"), "any other folder goes where it is told")
+            self.assertIn("only a volunteer's recording", download_problem(audio, "Volunteers"))
+            self.assertIn("is not a corpus name", download_problem(audio, "Volunteers/"))
             open(os.path.join(audio, "recording.json"), "w").close()  # written by quenya_tts.volunteers download
             self.assertIsNone(download_problem(audio, "Volunteers"))
             self.assertIn("can only go into the corpus", download_problem(audio, "Mine"))
+
+    def test_a_refusal_writes_nothing(self):
+        stderr = io.StringIO()
+        with tempfile.TemporaryDirectory() as audio, tempfile.TemporaryDirectory() as corpora, \
+                mock.patch.dict(os.environ, {"QUENYA_CORPORA_DIR": corpora}), mock.patch("sys.stderr", stderr), \
+                mock.patch("sys.argv", ["prepare_corpus", "--audio", audio, "--texts", audio, "--name", "Volunteers"]):
+            with self.assertRaises(SystemExit):
+                prepare_corpus.main()
+            self.assertEqual(os.listdir(corpora), [])
+        self.assertIn("only a volunteer's recording", stderr.getvalue())
 
 
 if __name__ == "__main__":

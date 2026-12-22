@@ -11,7 +11,6 @@ import unicodedata
 import unittest
 
 from quenya_g2p import process_complete_sentence
-from quenya_g2p import quenya_to_ipa
 from quenya_g2p import quenya_word_to_ipa
 
 TOUCAN_FEATURES = os.path.join(os.path.dirname(__file__), "..", "toucan", "Preprocessing", "articulatory_features.py")
@@ -138,9 +137,6 @@ class SoundTest(unittest.TestCase):
             "Qenya":     "kwˈɛɲa",   # Tolkien's older spelling of qu
             "áze":       "ˈaːrɛ",    # archaic z is read as the later r
         })
-
-    def test_old_entry_point(self):
-        self.assertEqual(quenya_to_ipa("Elen"), "ˈɛlɛn")
 
 
 class SentenceTest(unittest.TestCase):

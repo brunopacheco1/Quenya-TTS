@@ -9,14 +9,16 @@ Every run has a time limit (--max-hours, 6 by default), enforced three times:
 - with --watchdog (a second Gcore API key kept only on the machine): the machine also deletes itself at the limit.
 `cleanup` lists and deletes any Quenya-TTS machine that is still there, in case all of that failed.
 
-The volunteer recordings go straight from the site's storage to the machine and are deleted with it; only the release (artificial
-voice), logs and watermarked samples come back here, plus the checkpoint with --keep-checkpoint (it holds a
-volunteer's voice: keep it on an encrypted disk, never publish it). On the machine, everything the run writes is
-on a disk encrypted with a key that exists only in its memory (see cloud_run.sh). The power-off at the time limit is
-therefore enough to make the recordings unreadable, even if this computer goes away and the machine is not deleted
-until `cleanup`. --watchdog is optional: it only saves the cost of a stopped machine, and it puts a Gcore API key on
-a machine that runs downloaded software, so give it a key with the fewest rights Gcore allows and an expiry date
-within a day.
+The volunteer recordings go straight from the site's storage to the machine and are deleted with it. What comes
+back here is the release (artificial voice), watermarked samples, logs and training.json (which recordings the
+model heard), plus the checkpoint with --keep-checkpoint. The logs and training.json hold volunteers' ids: keep
+them private. (The checkpoint holds a volunteer's voice: keep it on an encrypted disk, never publish it.)
+
+On the machine, everything the run writes is on a disk encrypted with a key that exists only in its memory (see
+cloud_run.sh). The power-off at the time limit is therefore enough to make the recordings unreadable, even if this
+computer goes away and the machine is not deleted until `cleanup`. --watchdog is optional: it only saves the cost
+of a stopped machine, and it puts a Gcore API key on a machine that runs downloaded software, so give it a key
+with the fewest rights Gcore allows and an expiry date within a day.
 
 The storage keys reach the machine only for the download: the run is two SSH sessions, and only the first, which
 fetches the recordings with a few pinned packages, is given them. The second installs the large, unpinned
@@ -180,10 +182,10 @@ def left_over(clusters):
 class Machine:
     """One GPU machine for one run. Use as a context manager: leaving it deletes the machine, however it is left."""
 
-    def __init__(self, client, flavor, image, ssh_key_name, max_hours, host_key, user="ubuntu", disk_gb=200):
+    def __init__(self, client, flavor, image, ssh_key_name, max_hours, host_key, disk_gb=200):
         """host_key: the (private, public) SSH host key pair the machine is to use, from make_host_key."""
         self.client, self.flavor, self.image = client, flavor, image
-        self.ssh_key_name, self.max_hours, self.user, self.disk_gb = ssh_key_name, max_hours, user, disk_gb
+        self.ssh_key_name, self.max_hours, self.disk_gb = ssh_key_name, max_hours, disk_gb
         self.host_key = host_key
         self.cluster_id = None
         self.ip = None
@@ -296,6 +298,9 @@ def train(args, client):
     for name in STORAGE_SETTINGS:
         if not os.environ.get(name):
             sys.exit(f"Set {name} (the recording site's storage settings, see the quenya-voices README).")
+    if args.watchdog and not os.environ.get("GCORE_WATCHDOG_API_KEY"):
+        sys.exit("--watchdog needs GCORE_WATCHDOG_API_KEY (a second API key, with the fewest rights Gcore "
+                 "allows and an expiry date within a day).")
     commit = local_commit()
     # the run ends with a release, which is refused without the licence's text: better to know before paying
     from quenya_tts.publish import licence_problem
@@ -323,7 +328,7 @@ def train(args, client):
 
     with tempfile.TemporaryDirectory() as tmp:
         host_key = make_host_key(tmp)
-        with Machine(client, flavor, image, args.ssh_key_name, args.max_hours, host_key, args.user) as machine:
+        with Machine(client, flavor, image, args.ssh_key_name, args.max_hours, host_key) as machine:
             ok = run_on(machine, args, client, deadline, output, tmp, commit)
     hours = (time.time() - started) / 3600
     print(f"{'Done' if ok else 'The run failed'} after {hours:.1f} h; results in {output}")
@@ -338,13 +343,9 @@ def run_on(machine, args, client, deadline, output, tmp, commit):
         f.write(known_hosts_line(machine.ip, machine.host_key[1]))
     wait_for_ssh(args.user, machine.ip, known_hosts)
     if args.watchdog:
-        key = os.environ.get("GCORE_WATCHDOG_API_KEY")
-        if not key:
-            sys.exit("--watchdog needs GCORE_WATCHDOG_API_KEY (a second API key, with the fewest rights Gcore "
-                     "allows and an expiry date within a day).")
-        subprocess.run(ssh_command(args.user, machine.ip, known_hosts, "sh"), check=True, text=True,
-                       input=watchdog_script(key, client.cloud_project_id, client.cloud_region_id,
-                                             machine.cluster_id, deadline - time.time()))
+        script = watchdog_script(os.environ["GCORE_WATCHDOG_API_KEY"], client.cloud_project_id,
+                                 client.cloud_region_id, machine.cluster_id, deadline - time.time())
+        subprocess.run(ssh_command(args.user, machine.ip, known_hosts, "sh"), check=True, text=True, input=script)
     remaining = deadline - time.time()
     settings = {
         "BRANCH": args.branch, "COMMIT": commit, "STEPS": args.steps, "BATCH_SIZE": args.batch_size,
@@ -370,9 +371,11 @@ def run_on(machine, args, client, deadline, output, tmp, commit):
         print("Time limit reached: stopping the run.", file=sys.stderr)
         ok = False
     os.makedirs(output, exist_ok=True)
-    subprocess.run(["scp", "-r", "-q", *ssh_options(known_hosts), f"{args.user}@{machine.ip}:run/out/.", output],
-                   timeout=WRAP_UP_MINUTES * 60 / 2)
-    return ok
+    copied = subprocess.run(["scp", "-r", "-q", *ssh_options(known_hosts), f"{args.user}@{machine.ip}:run/out/.", output],
+                            timeout=WRAP_UP_MINUTES * 60 / 2)
+    if copied.returncode != 0:
+        print("Could not copy all the results back from the machine.", file=sys.stderr)
+    return ok and copied.returncode == 0
 
 
 def flavors(args, client):

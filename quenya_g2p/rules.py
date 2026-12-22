@@ -288,11 +288,6 @@ def quenya_word_to_ipa(word, stressed=True):
     return ipa
 
 
-def quenya_to_ipa(word):
-    # kept for backwards compatibility with older callers
-    return quenya_word_to_ipa(word)
-
-
 def process_complete_sentence(text):
     """
     Converts a Quenya sentence to IPA. Words are separated by spaces and

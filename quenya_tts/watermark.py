@@ -20,8 +20,8 @@ import numpy as np
 AUDIOSEAL_RATE = 16000
 # The 16-bit message: "QT", for Quenya-TTS
 MESSAGE = 0x5154
-LABEL = ("AI-generated speech made with Quenya-TTS (https://github.com/brunopacheco1/Quenya-TTS). It carries an "
-         "AudioSeal watermark; check with: python -m quenya_tts.watermark check <file>")
+LABEL = ("AI-generated speech made with Quenya-TTS (https://github.com/brunopacheco1/Quenya-TTS). To check the file for "
+         "an AudioSeal watermark: python -m quenya_tts.watermark check <file>")
 
 _models = {}
 

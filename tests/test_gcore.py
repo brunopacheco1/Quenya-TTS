@@ -6,8 +6,10 @@ import os
 import shutil
 import subprocess
 import tempfile
+import time
 import unittest
 from types import SimpleNamespace as NS
+from unittest import mock
 
 from quenya_tts import gcore
 
@@ -195,6 +197,30 @@ class CommitTest(unittest.TestCase):
     def test_not_a_checkout(self):
         with tempfile.TemporaryDirectory() as folder, self.assertRaises(SystemExit):
             gcore.local_commit(folder)
+
+
+class CopyBackTest(unittest.TestCase):
+
+    def run_on(self, scp_result):
+        """What run_on returns when both sessions on the machine worked and scp ended with this exit code."""
+        args = NS(user="ubuntu", watchdog=False, branch="b", steps=10, batch_size=1, keep_checkpoint=False,
+                  small_group_consent=False, for_models=False)
+        commands = []
+
+        def run(command, **kwargs):
+            commands.append(command[0])
+            return NS(returncode=scp_result if command[0] == "scp" else 0)
+        with tempfile.TemporaryDirectory() as tmp, mock.patch("quenya_tts.gcore.subprocess.run", run), \
+                mock.patch("quenya_tts.gcore.wait_for_ssh"), mock.patch("sys.stderr"), \
+                mock.patch.dict(os.environ, {name: "x" for name in gcore.STORAGE_SETTINGS}):
+            worked = gcore.run_on(NS(ip="203.0.113.7", host_key=(PRIVATE, PUBLIC)), args, FakeClient(),
+                                  time.time() + 3600, os.path.join(tmp, "out"), tmp, "0123abcd" * 5)
+        self.assertEqual(commands.count("scp"), 1)
+        return worked
+
+    def test_a_run_whose_results_were_not_copied_back_has_failed(self):
+        self.assertTrue(self.run_on(0))
+        self.assertFalse(self.run_on(1))
 
 
 class RunStartTest(unittest.TestCase):

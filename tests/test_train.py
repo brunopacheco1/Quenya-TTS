@@ -1,6 +1,7 @@
 """Tests for the checks quenya_tts.train makes before it starts (no torch needed)."""
 
 import datetime
+import io
 import json
 import os
 import tempfile
@@ -57,7 +58,6 @@ class CheckCorporaTest(unittest.TestCase):
         self.assertIn("download --for-training", check_corpora(["Volunteers"], now=NOW))
         self.mark("2026-12-02T13:00:00+00:00")  # 23 hours before
         self.assertIsNone(check_corpora(["Volunteers"], now=NOW))
-        self.assertIsNone(check_corpora(["Volunteers", "Glaemscrafu"], now=NOW))
         self.mark("2026-12-02T11:00:00+00:00")  # 25 hours before: the site's notice says a day at most
         self.assertIn("older than 24 hours", check_corpora(["Volunteers"], now=NOW))
 
@@ -73,6 +73,27 @@ class CheckCorporaTest(unittest.TestCase):
         self.assertIsNone(gate_time(["Volunteers"]), "no mark")
         self.mark("2026-12-03T11:00:00+00:00")
         self.assertEqual(gate_time(["Volunteers"]), "2026-12-03T11:00:00+00:00")
+
+    def test_refuses_the_volunteers_corpus_together_with_any_other_corpus(self):
+        # the volunteers' consent covers training a public model only, and such a model is never published
+        self.mark("2026-12-03T11:00:00+00:00")
+        for corpora in (["Volunteers", "Glaemscrafu"], ["Atanquesta", "Volunteers"],
+                        ["Volunteers", "Atanquesta", "Glaemscrafu"], ["Volunteers", "Mine"]):
+            refused = check_corpora(corpora, now=NOW)
+            self.assertIn("never trained together", refused)
+            self.assertIn("consent covers training a public model only", refused)
+        self.assertIsNone(check_corpora(["Volunteers"], now=NOW))
+        self.assertIsNone(check_corpora(["Atanquesta", "Glaemscrafu"], now=NOW), "the thesis corpora alone stay allowed")
+
+    def test_a_corpus_is_named_by_its_folder_name_only(self):
+        self.mark("2026-12-03T11:00:00+00:00")
+        os.makedirs(os.path.join(self.tmp.name, "Atanquesta"))
+        for name in ("Volunteers/", "./Volunteers", os.path.join(self.tmp.name, "Volunteers"), "", ".", ".."):
+            self.assertIn("is not a corpus name", check_corpora([name, "Atanquesta"], now=NOW))
+        self.assertIn("under another name", check_corpora(["volunteers", "Atanquesta"], now=NOW))
+        os.symlink(os.path.join(self.tmp.name, "Volunteers"), os.path.join(self.tmp.name, "Mine"))
+        self.assertIn("under another name", check_corpora(["Mine", "Atanquesta"], now=NOW))
+        self.assertIsNone(check_corpora(["Atanquesta"], now=NOW))
 
     def test_refuses_wandb_with_the_volunteers_corpus(self):
         self.mark("2026-12-03T11:00:00+00:00")
@@ -109,7 +130,8 @@ class WhatTheModelHeardTest(unittest.TestCase):
         self.assertEqual(info["volunteer_seconds"], {"vaaaaaaaa": 300.0, "vbbbbbbbb": 250.0})
         self.assertEqual([run["started_at"] for run in info["runs"]][0], "2026-12-01T10:00:00+0000", "the first run is the checkpoint's")
         self.assertEqual(len(info["runs"]), 2)
-        # an experimental checkpoint makes an experimental model, whatever the new corpora
+        # an experimental checkpoint makes an experimental model, whatever the new corpora (main() refuses this
+        # mix with the volunteers' corpus before it gets here: mix_problem)
         experimental = self.folder("thesis", {"corpora": ["Atanquesta"], "public": False, "runs": []})
         other = self.folder("other")
         write_training_info(other, ["Volunteers"], True, [], {}, base_info(os.path.join(experimental, "best.pt"))[0])
@@ -117,6 +139,73 @@ class WhatTheModelHeardTest(unittest.TestCase):
             info = json.load(f)
         self.assertFalse(info["public"])
         self.assertEqual(info["corpora"], ["Atanquesta", "Volunteers"])
+
+    def test_a_checkpoint_or_folder_that_heard_the_other_kind_of_corpus_counts(self):
+        from quenya_tts.train import heard_before, mix_problem
+        thesis = self.folder("thesis", {"corpora": ["Atanquesta"], "public": False, "runs": []})
+        volunteers = self.folder("volunteers", {"corpora": ["Volunteers"], "public": True, "runs": [],
+                                                "volunteer_recordings": ["vaaaaaaaa_r1"]})
+        new = os.path.join(self.tmp.name, "new")
+        self.assertEqual(heard_before(new), set())
+        # starting from a thesis checkpoint, or training in its folder, mixes the two
+        base = train.base_info(os.path.join(thesis, "best.pt"))[0]
+        self.assertIn("never trained together", mix_problem({"Volunteers"} | heard_before(new, base)))
+        self.assertIn("never trained together", mix_problem({"Volunteers"} | heard_before(thesis)))
+        self.assertIn("never trained together", mix_problem({"Glaemscrafu"} | heard_before(volunteers)))
+        self.assertIsNone(mix_problem({"Glaemscrafu"} | heard_before(thesis)))
+        self.assertIsNone(mix_problem({"Volunteers"} | heard_before(volunteers)))
+
+    def run_main(self, *args):
+        """The corpora main() asks check_corpora about, and what it then says; it stops there."""
+        asked = []
+
+        def check(corpora, wandb=False, now=None):
+            asked.append(list(corpora))
+            return check_corpora(corpora, wandb, now) or "stopped by the test"
+        with mock.patch.object(train, "check_corpora", check), mock.patch.dict(os.environ), \
+                mock.patch("sys.argv", ["train", "--model_dir", os.path.join(self.tmp.name, "m"), *args]), \
+                mock.patch("sys.stderr"):
+            with self.assertRaises(SystemExit):
+                train.main()
+        return asked[0], check_corpora(asked[0])
+
+    def test_experimental_trains_on_the_thesis_corpora_only(self):
+        corpora, _ = self.run_main("--experimental")
+        self.assertEqual(corpora, ["Atanquesta", "Glaemscrafu"])
+        self.assertEqual(self.run_main()[0], ["Volunteers"])
+        corpora, refused = self.run_main("--corpora", "Volunteers", "Atanquesta")
+        self.assertEqual(corpora, ["Volunteers", "Atanquesta"])
+        self.assertIn("never trained together", refused)
+
+    def test_main_refuses_a_model_folder_that_heard_a_thesis_corpus(self):
+        folder = self.folder("m", {"corpora": ["Atanquesta"], "public": False, "runs": []})
+        stderr = io.StringIO()
+        with mock.patch.object(train, "check_corpora", lambda *args, **kwargs: None), mock.patch.dict(os.environ), \
+                mock.patch("sys.argv", ["train", "--model_dir", folder, "--corpora", "Volunteers"]), \
+                mock.patch("sys.stderr", stderr):
+            with self.assertRaises(SystemExit):
+                train.main()
+        self.assertIn("never trained together", stderr.getvalue())
+
+    def test_main_refuses_a_checkpoint_that_heard_a_thesis_corpus(self):
+        thesis = self.folder("thesis", {"corpora": ["Atanquesta"], "public": False, "runs": []})
+        stderr = io.StringIO()
+        with mock.patch.object(train, "check_corpora", lambda *args, **kwargs: None), mock.patch.dict(os.environ), \
+                mock.patch("sys.argv", ["train", "--model_dir", os.path.join(self.tmp.name, "new"), "--corpora",
+                                        "Volunteers", "--resume_checkpoint", os.path.join(thesis, "best.pt")]), \
+                mock.patch("quenya_tts.toucan.QuenyaPhonemizer", side_effect=AssertionError("not refused")), \
+                mock.patch("sys.stderr", stderr):
+            with self.assertRaises(SystemExit):
+                train.main()
+        self.assertIn("never trained together", stderr.getvalue())
+
+    def test_main_refuses_experimental_with_a_choice_of_corpora(self):
+        stderr = io.StringIO()
+        with mock.patch("sys.argv", ["train", "--experimental", "--corpora", "Volunteers"]), \
+                mock.patch("sys.stderr", stderr):
+            with self.assertRaises(SystemExit):
+                train.main()
+        self.assertIn("either --experimental or --corpora", stderr.getvalue())
 
     def test_a_checkpoint_from_before_recordings_were_noted_is_refused(self):
         from quenya_tts.train import base_info

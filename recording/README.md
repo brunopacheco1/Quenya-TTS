@@ -7,7 +7,7 @@ holds 2,499 lines for that, about 90 minutes of speech, in 25 sessions: 24 of 10
 
 | Kind | Lines | Source |
 |---|---|---|
-| `book` | 81 | the recordings of *Ma Quetilyë Quenya?* (`audio/parande_N/SCRIPT.md`), first, because the book needs them anyway |
+| `book` | 81 | the recordings of *Ma Quetelyë Quenya?* (`audio/parande_N/SCRIPT.md`), first, because the book needs them anyway |
 | `eldamo` | about 900 | short attested phrases, and attested words four to a line (verbs as *tirin* "I watch", *valtan* "I excite") |
 | `sentence` | about 1,500 | short sentences from attested words with simple, regular grammar: *I cirya ná ninquë.* *Ma i cirya ná ninquë?* *Cenin i cirya.* *I cirya ar i elen.* The words are attested; the sentences are made up and often odd, which does not matter for training |
 
@@ -72,14 +72,17 @@ Volunteers can record in their browser instead, with nothing to install, on the 
 take, submissions and review. `python -m quenya_tts.volunteers download` brings the accepted recordings back here
 for `prepare_corpus`.
 
-## Training on the recordings
+## Training on your own recordings
 
 ```
-python -m quenya_tts.prepare_corpus --audio ~/recordings --script recording/script.tsv --speaker bruno --name Volunteers
-python -m quenya_tts.train --gpu_id 0 --steps 5000
+python -m quenya_tts.prepare_corpus --audio ~/recordings --script recording/script.tsv --speaker bruno --name Bruno
+python -m quenya_tts.train --gpu_id 0 --corpora Bruno --steps 5000
 ```
 
 `prepare_corpus` checks every take with the phone recogniser and leaves out the ones it hears very
-differently from the text (misreads, noise, a wrong file); `cuts.csv` in the corpus folder lists them.
-Recordings in `Volunteers` are given for training only, on the recording site: they are never published or
-shared.
+differently from the text (misreads, noise, a wrong file); `cuts.csv` in the corpus folder lists every take and
+says which were kept.
+
+A model trained like this is for experiments: `quenya_tts.publish` refuses it. The corpus name `Volunteers`
+is only for recordings downloaded from the recording site; the main [README](../README.md#training) says how
+to train on those.

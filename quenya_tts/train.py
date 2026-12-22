@@ -3,10 +3,12 @@ Fine-tunes the pretrained multilingual ToucanTTS model on Quenya.
 
 Transcripts are converted to phonemes with quenya_g2p and given to Toucan as phoneme input, with the
 Finnish language embedding, so Toucan itself is used unmodified. The public model is trained only on the
-volunteer recordings, which volunteers gave for training; --experimental also uses Atanquesta and Glaemscrafu,
-whose licences do not allow publishing the result. The model folder gets a training.json saying which corpora
-were used; quenya_tts.publish refuses to release a model trained on anything but the public corpora. Toucan's progress plots show its Finnish example sentence, since it has
-no Quenya one.
+volunteer recordings, which volunteers gave for training; --experimental uses Atanquesta and Glaemscrafu instead,
+whose licences do not allow publishing the result. The volunteers' corpus is never trained together with any other
+corpus, also not through a checkpoint or a model folder that heard one (mix_problem): the volunteers' consent
+covers training a public model only. The model folder gets a training.json saying which corpora were used;
+quenya_tts.publish refuses to release a model trained on anything but the public corpora. Toucan's progress plots
+show its Finnish example sentence, since it has no Quenya one.
 
 The volunteers' corpus is only trained on after a gated download: quenya_tts.volunteers download --for-training
 leaves its mark (training-allowed.json) in the corpus, and the training refuses to start without a mark of the last
@@ -17,11 +19,11 @@ service.
 training.json in the model folder says what the model learned from: the corpora, the volunteers' recordings and
 how much speech of each volunteer, over all runs, and when each run's recordings were fetched. A folder that was
 trained in more than once counts as having heard everything any of its runs heard, also when a later run started
-again from the pretrained model: start a model you mean to release in a folder of its own. A training that starts from an earlier checkpoint
-(--resume_checkpoint) takes over that checkpoint's training.json and refuses without one: quenya_tts.publish
-must see everything the weights heard. For the same reason a training refuses a model folder whose own
-training.json cannot be read or does not say which volunteer recordings were used, and one that holds
-checkpoints without a training.json (folder_problem).
+again from the pretrained model: start a model you mean to release in a folder of its own. A training that starts
+from an earlier checkpoint (--resume_checkpoint) takes over that checkpoint's training.json and refuses without
+one: quenya_tts.publish must see everything the weights heard. For the same reason a training refuses a model
+folder whose own training.json cannot be read or does not say which volunteer recordings were used, and one that
+holds checkpoints without a training.json (folder_problem).
 
 Run from the repository root, on a machine with a CUDA GPU:
     python -m quenya_tts.train --gpu_id 0
@@ -34,6 +36,9 @@ import datetime
 import json
 import os
 import time
+
+from quenya_tts.corpora import (EXPERIMENTAL_CORPORA, GATE_FILE, PUBLIC_CORPORA, VOLUNTEERS, corpus_root, name_problem,
+                                read_phonemized)
 
 GATE_HOURS = 24  # how long the mark of a gated download stays valid (the site's Privacy Notice says one day)
 
@@ -52,15 +57,14 @@ def write_training_info(save_dir, corpora, public, recordings=None, seconds=None
     if os.path.exists(path):
         with open(path, encoding="utf8") as f:
             info = json.load(f)
-    for earlier in [base] if base else []:
-        info["corpora"] = sorted(set(info["corpora"]) | set(earlier.get("corpora") or []))
-        info["public"] = info["public"] and bool(earlier.get("public"))
-        known = {json.dumps(run, sort_keys=True) for run in info["runs"]}
-        info["runs"] = [run for run in earlier.get("runs") or [] if json.dumps(run, sort_keys=True) not in known] + info["runs"]
-        if VOLUNTEERS_CORPUS in (earlier.get("corpora") or []):
+    if base:
+        info["corpora"] = sorted(set(info["corpora"]) | set(base["corpora"]))
+        info["public"] = info["public"] and bool(base.get("public"))
+        info["runs"] = [run for run in base.get("runs") or [] if run not in info["runs"]] + info["runs"]
+        if VOLUNTEERS in base["corpora"]:
             info["volunteer_recordings"] = sorted(set(info.get("volunteer_recordings", []))
-                                                  | set(earlier.get("volunteer_recordings") or []))
-            info["volunteer_seconds"] = merge_seconds(info.get("volunteer_seconds"), earlier.get("volunteer_seconds"))
+                                                  | set(base["volunteer_recordings"]))
+            info["volunteer_seconds"] = merge_seconds(info.get("volunteer_seconds"), base.get("volunteer_seconds"))
     info["corpora"] = sorted(set(info["corpora"]) | set(corpora))
     info["public"] = info["public"] and public
     run = {"started_at": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "corpora": list(corpora)}
@@ -77,9 +81,6 @@ def write_training_info(save_dir, corpora, public, recordings=None, seconds=None
         json.dump(info, f, indent=2)
 
 
-VOLUNTEERS_CORPUS = "Volunteers"  # quenya_tts.corpora.VOLUNTEERS, which this file imports only when it runs
-
-
 def merge_seconds(first, second):
     """Seconds of speech per volunteer over runs: the most that any run held (the runs share most clips)."""
     merged = dict(first or {})
@@ -88,21 +89,31 @@ def merge_seconds(first, second):
     return merged
 
 
+def read_info(folder):
+    """The training.json in this folder, or None if there is none that can be read."""
+    try:
+        with open(os.path.join(folder, "training.json"), encoding="utf8") as f:
+            info = json.load(f)
+    except (OSError, ValueError):
+        return None
+    return info if isinstance(info, dict) and isinstance(info.get("corpora"), list) else None
+
+
+def voices_unknown(info):
+    """Whether a training.json names the volunteers' corpus without saying which recordings were used."""
+    return VOLUNTEERS in info["corpora"] and not info.get("volunteer_recordings")
+
+
 def base_info(resume_checkpoint):
     """
     The training.json next to the checkpoint a training starts from: what those weights have already heard.
     Returns (info, problem). A checkpoint without one could hold anyone's voice, so it is refused.
     """
-    path = os.path.join(os.path.dirname(os.path.abspath(resume_checkpoint)), "training.json")
-    try:
-        with open(path, encoding="utf8") as f:
-            info = json.load(f)
-        if not isinstance(info, dict) or not isinstance(info.get("corpora"), list):
-            raise ValueError("not a training.json")
-    except (OSError, ValueError):
+    info = read_info(os.path.dirname(os.path.abspath(resume_checkpoint)))
+    if info is None:
         return None, (f"there is no readable training.json next to {resume_checkpoint}, so it is unknown what that "
                       "checkpoint was trained on; start from the pretrained model, or put its training.json there")
-    if VOLUNTEERS_CORPUS in info["corpora"] and not info.get("volunteer_recordings"):
+    if voices_unknown(info):
         return None, (f"the training.json next to {resume_checkpoint} is from before trainings noted which volunteer "
                       "recordings they used, so it is unknown whose voices that checkpoint holds; start from the "
                       "pretrained model")
@@ -123,29 +134,30 @@ def folder_problem(save_dir):
             return (f"{save_dir} holds checkpoints but no training.json, so it is unknown what they were trained "
                     f"on; {elsewhere}")
         return None
-    try:
-        with open(path, encoding="utf8") as f:
-            info = json.load(f)
-        if not isinstance(info, dict) or not isinstance(info.get("corpora"), list):
-            raise ValueError("not a training.json")
-    except (OSError, ValueError):
+    info = read_info(save_dir)
+    if info is None:
         return f"{path} cannot be read, so it is unknown what the checkpoints in that folder were trained on; {elsewhere}"
-    if VOLUNTEERS_CORPUS in info["corpora"] and not info.get("volunteer_recordings"):
+    if voices_unknown(info):
         return (f"{path} is from before trainings noted which volunteer recordings they used, so it is unknown "
                 f"whose voices the checkpoints in that folder hold; {elsewhere}")
     return None
 
 
-def gate_time(corpora):
-    """When the gated download behind the Volunteers corpus was made (the "at" of its mark), or None."""
-    from quenya_tts.corpora import GATE_FILE, VOLUNTEERS, corpus_root
+def read_gate(corpora):
+    """The mark of the gated download in the Volunteers corpus: {} if it cannot be read, or that corpus is not trained on."""
     if VOLUNTEERS not in corpora:
-        return None
+        return {}
     try:
         with open(os.path.join(corpus_root(VOLUNTEERS), GATE_FILE), encoding="utf8") as f:
-            return str(json.load(f)["at"])
-    except (OSError, ValueError, KeyError, TypeError):
-        return None
+            gate = json.load(f)
+    except (OSError, ValueError):
+        return {}
+    return gate if isinstance(gate, dict) else {}
+
+
+def gate_time(corpora):
+    """When the gated download behind the Volunteers corpus was made (the "at" of its mark), or None."""
+    return read_gate(corpora).get("at")
 
 
 def volunteer_seconds(transcripts):
@@ -173,30 +185,51 @@ def gate_recordings(corpora):
     The volunteer recordings this training may use: the list in the mark of the gated download, in the Volunteers
     corpus. None when that corpus is not trained on. Read before Toucan changes the working directory.
     """
-    from quenya_tts.corpora import GATE_FILE, VOLUNTEERS, corpus_root
-    if VOLUNTEERS not in corpora:
+    return list(read_gate(corpora).get("recordings") or []) if VOLUNTEERS in corpora else None
+
+
+def mix_problem(corpora):
+    """
+    Why one model may not learn from all of these corpora, or None. The volunteers' corpus is never trained
+    together with any other corpus, the thesis corpora included: a model that learned from another corpus is never
+    published, and the volunteers' consent covers training a public model only.
+    """
+    others = sorted(set(corpora) - set(PUBLIC_CORPORA))
+    if VOLUNTEERS not in corpora or not others:
         return None
-    try:
-        with open(os.path.join(corpus_root(VOLUNTEERS), GATE_FILE), encoding="utf8") as f:
-            return [str(name) for name in json.load(f).get("recordings") or []]
-    except (OSError, ValueError, AttributeError, TypeError):
-        return []
+    return (f"the {VOLUNTEERS} corpus is never trained together with {' or '.join(others)}: a model that learned "
+            "from any other corpus is never published, and the volunteers' consent covers training a public model "
+            f"only. Train on {VOLUNTEERS} alone or on the other corpora alone, each in a folder of its own and not "
+            "from a checkpoint of the other")
+
+
+def heard_before(save_dir, base=None):
+    """
+    The corpora the new model counts as having heard before this training: those of the checkpoint it starts from
+    (base, from base_info) and those in the model folder's own training.json, which write_training_info takes over.
+    """
+    # folder_problem refuses a folder whose training.json cannot be read
+    return {name for info in (base, read_info(save_dir)) if info for name in info["corpora"]}
 
 
 def check_corpora(corpora, wandb=False, now=None):
     """Returns None if training on these corpora may start, otherwise why not. Imports nothing heavy, for tests."""
-    from quenya_tts.corpora import GATE_FILE, VOLUNTEERS, corpus_root
+    for name in corpora:
+        if name_problem(name):
+            return name_problem(name)
+    mixed = mix_problem(corpora)
+    if mixed:
+        return mixed
     if VOLUNTEERS not in corpora:
         return None
     if wandb:
         return "--wandb would send training logs of volunteers' voices to an outside service; train without it"
     again = ("run \"python -m quenya_tts.volunteers download --for-training\" first, then the prepare_corpus commands "
              "it prints")
-    path = os.path.join(corpus_root(VOLUNTEERS), GATE_FILE)
     try:
-        with open(path, encoding="utf8") as f:
-            at = datetime.datetime.fromisoformat(json.load(f)["at"].replace("Z", "+00:00"))
-    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        at = datetime.datetime.fromisoformat(gate_time(corpora).replace("Z", "+00:00"))
+    except (ValueError, AttributeError):
+        path = os.path.join(corpus_root(VOLUNTEERS), GATE_FILE)
         return f"the {VOLUNTEERS} corpus has no readable mark of a gated download ({path}): {again}"
     if not at.tzinfo:
         at = at.replace(tzinfo=datetime.timezone.utc)
@@ -209,7 +242,9 @@ def check_corpora(corpora, wandb=False, now=None):
 def main():
     parser = argparse.ArgumentParser(description="Fine-tune ToucanTTS on Quenya.")
     parser.add_argument("--gpu_id", default="0", help="which CUDA GPU to use")
-    parser.add_argument("--experimental", action="store_true", help="also train on Atanquesta and Glaemscrafu (not for publishing)")
+    parser.add_argument("--experimental", action="store_true",
+                        help="train on Atanquesta and Glaemscrafu instead of the volunteers' recordings (not for "
+                             "publishing; never together with them)")
     parser.add_argument("--corpora", nargs="+", default=None,
                         help="train on exactly these corpora instead (e.g. --corpora Glaemscrafu for a test run)")
     parser.add_argument("--resume_checkpoint", default=None, help="continue from this checkpoint instead of the pretrained model")
@@ -224,18 +259,19 @@ def main():
     parser.add_argument("--wandb", action="store_true",
                         help="log to Weights & Biases (refused with the Volunteers corpus)")
     args = parser.parse_args()
+    if args.experimental and args.corpora:
+        parser.error("pass either --experimental or --corpora")
 
     os.environ["CUDA_DEVICE_ORDER"] = "PCI_BUS_ID"
     os.environ["CUDA_VISIBLE_DEVICES"] = str(args.gpu_id)
 
-    from quenya_tts.corpora import EXPERIMENTAL_CORPORA, PUBLIC_CORPORA, read_phonemized
     from quenya_tts.toucan import MODEL_DIR, PROXY_LANGUAGE, QuenyaPhonemizer, setup_toucan, toucan_file
 
     public = not args.experimental and set(args.corpora or PUBLIC_CORPORA) <= set(PUBLIC_CORPORA)
     save_dir = os.path.abspath(args.model_dir) if args.model_dir else os.path.join(
         MODEL_DIR, "ToucanTTS_Quenya" + ("" if public else "_experimental"))
     resume_checkpoint = os.path.abspath(args.resume_checkpoint) if args.resume_checkpoint else None
-    corpora = args.corpora or PUBLIC_CORPORA + (EXPERIMENTAL_CORPORA if args.experimental else [])
+    corpora = args.corpora or (EXPERIMENTAL_CORPORA if args.experimental else PUBLIC_CORPORA)
     refused = check_corpora(corpora, args.wandb)
     if refused:
         parser.exit(1, f"Training refused: {refused}.\n")
@@ -246,12 +282,12 @@ def main():
         base, refused = base_info(resume_checkpoint)
         if refused:
             parser.exit(1, f"Training refused: {refused}.\n")
-    refused = folder_problem(save_dir)
+    refused = folder_problem(save_dir) or mix_problem(set(corpora) | heard_before(save_dir, base))
     if refused:
         parser.exit(1, f"Training refused: {refused}.\n")
     phonemize = QuenyaPhonemizer()
     transcripts = {name: read_phonemized(name, phonemize) for name in corpora}  # before changing directory
-    seconds = volunteer_seconds(transcripts[VOLUNTEERS_CORPUS]) if VOLUNTEERS_CORPUS in corpora else None
+    seconds = volunteer_seconds(transcripts[VOLUNTEERS]) if VOLUNTEERS in corpora else None
 
     setup_toucan(change_dir=True)
     import torch

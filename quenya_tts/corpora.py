@@ -24,6 +24,17 @@ def corpus_root(name):
     return os.path.join(os.environ.get("QUENYA_CORPORA_DIR") or os.path.join(CORPORA_DIR, "Quenya"), name)
 
 
+def name_problem(name):
+    """Why this is not a corpus name, or None. A corpus name is the name of its folder, never a path to it."""
+    if not name or name in (".", "..") or os.path.basename(name) != name:
+        return f"{name!r} is not a corpus name: give the name of its folder, such as {VOLUNTEERS}"
+    if name != VOLUNTEERS and (name.lower() == VOLUNTEERS.lower() or (
+            os.path.isdir(corpus_root(name)) and os.path.isdir(corpus_root(VOLUNTEERS))
+            and os.path.samefile(corpus_root(name), corpus_root(VOLUNTEERS)))):
+        return f"{name} is the {VOLUNTEERS} corpus under another name: call it {VOLUNTEERS}"
+    return None
+
+
 def read_transcripts(name):
     """Returns {absolute audio path: Quenya text} for one corpus."""
     root = corpus_root(name)
