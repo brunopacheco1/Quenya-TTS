@@ -5,8 +5,8 @@ Transcripts are converted to phonemes with quenya_g2p and given to Toucan as pho
 Finnish language embedding, so Toucan itself is used unmodified. The public model is trained only on the
 volunteer recordings, which volunteers gave for training; --experimental uses Atanquesta and Glaemscrafu instead,
 whose licences do not allow publishing the result. The volunteers' corpus is never trained together with any other
-corpus, also not through a checkpoint or a model folder that heard one (mix_problem): the volunteers' consent
-covers training a public model only. The model folder gets a training.json saying which corpora were used;
+corpus, also not through a checkpoint or a model folder that heard one (mix_problem): the volunteers consented to
+training so that a model can be published later, and such a mix never can be. The model folder gets a training.json saying which corpora were used;
 quenya_tts.publish refuses to release a model trained on anything but the public corpora. Toucan's progress plots
 show its Finnish example sentence, since it has no Quenya one.
 
@@ -16,14 +16,21 @@ leaves its mark (training-allowed.json) in the corpus, and the training refuses 
 it starts. It also refuses --wandb with that corpus: training logs of volunteers' voices must not go to an outside
 service.
 
-training.json in the model folder says what the model learned from: the corpora, the volunteers' recordings and
-how much speech of each volunteer, over all runs, and when each run's recordings were fetched. A folder that was
+training.json in the model folder says what the model learned from: the corpora, the volunteers' recordings, their
+full volunteer ids and how much speech of each volunteer, over all runs, and when each run's recordings were
+fetched. It is private: quenya_tts.publish never copies the ids or the names of recordings. A folder that was
 trained in more than once counts as having heard everything any of its runs heard, also when a later run started
 again from the pretrained model: start a model you mean to release in a folder of its own. A training that starts
 from an earlier checkpoint (--resume_checkpoint) takes over that checkpoint's training.json and refuses without
 one: quenya_tts.publish must see everything the weights heard. For the same reason a training refuses a model
 folder whose own training.json cannot be read or does not say which volunteer recordings were used, and one that
 holds checkpoints without a training.json (folder_problem).
+
+--no-release is for a test with the maintainer's own voice only: training.json then says that the model is never to
+be published (NEVER_PUBLISH), and quenya_tts.publish refuses it. The mark stays: a folder or a checkpoint that has it
+passes it on to everything trained from it. So such a model gets a folder of its own. Volunteers agreed only to the
+training of models that can be published later, so a training that has the mark is refused when its data, or what the
+model heard before, holds more than one volunteer (no_release_problem). Nothing here can tell whose voice the one is.
 
 Run from the repository root, on a machine with a CUDA GPU:
     python -m quenya_tts.train --gpu_id 0
@@ -38,18 +45,22 @@ import os
 import time
 
 from quenya_tts.corpora import (EXPERIMENTAL_CORPORA, GATE_FILE, PUBLIC_CORPORA, VOLUNTEERS, corpus_root, name_problem,
-                                read_phonemized)
+                                read_phonemized, read_transcripts)
 
+NEVER_PUBLISH = "never_publish"  # in training.json: true after a training with --no-release, and it stays true
 GATE_HOURS = 24  # how long the mark of a gated download stays valid (the site's Privacy Notice says one day)
 
 
-def write_training_info(save_dir, corpora, public, recordings=None, seconds=None, base=None, downloaded_at=None):
+def write_training_info(save_dir, corpora, public, recordings=None, seconds=None, base=None, downloaded_at=None,
+                        volunteer_ids=None, no_release=False):
     """
     Records in the model folder what the model was trained on, over all its runs: the corpora, and, for the
     volunteers' corpus, which recordings (their speaker names, from the mark of the gated download) and how many
     seconds of speech of each volunteer were really in the corpus. quenya_tts.publish compares them with the
     download it is given and counts the group from them. base: the training.json of the checkpoint this training
-    starts from (base_info), whose runs, corpora and recordings this model has heard as well. Keep this file with
+    starts from (base_info), whose runs, corpora and recordings this model has heard as well. volunteer_ids: the
+    full ids of the volunteers behind the recordings, who are the ones to ask before the model is published.
+    no_release: marks the model as never publishable; nothing here ever takes that mark away. Keep this file with
     the model, and private.
     """
     path = os.path.join(save_dir, "training.json")
@@ -57,6 +68,8 @@ def write_training_info(save_dir, corpora, public, recordings=None, seconds=None
     if os.path.exists(path):
         with open(path, encoding="utf8") as f:
             info = json.load(f)
+    if no_release or never_publish(info) or never_publish(base):  # the mark must not get lost
+        info[NEVER_PUBLISH] = True
     if base:
         info["corpora"] = sorted(set(info["corpora"]) | set(base["corpora"]))
         info["public"] = info["public"] and bool(base.get("public"))
@@ -64,6 +77,7 @@ def write_training_info(save_dir, corpora, public, recordings=None, seconds=None
         if VOLUNTEERS in base["corpora"]:
             info["volunteer_recordings"] = sorted(set(info.get("volunteer_recordings", []))
                                                   | set(base["volunteer_recordings"]))
+            info["volunteer_ids"] = sorted(set(info.get("volunteer_ids", [])) | set(base.get("volunteer_ids") or []))
             info["volunteer_seconds"] = merge_seconds(info.get("volunteer_seconds"), base.get("volunteer_seconds"))
     info["corpora"] = sorted(set(info["corpora"]) | set(corpora))
     info["public"] = info["public"] and public
@@ -75,6 +89,8 @@ def write_training_info(save_dir, corpora, public, recordings=None, seconds=None
     info["runs"].append(run)
     if recordings is not None:
         info["volunteer_recordings"] = sorted(set(info.get("volunteer_recordings", [])) | set(recordings))
+    if volunteer_ids is not None:
+        info["volunteer_ids"] = sorted(set(info.get("volunteer_ids", [])) | set(volunteer_ids))
     if seconds is not None:
         info["volunteer_seconds"] = merge_seconds(info.get("volunteer_seconds"), seconds)
     with open(path, "w", encoding="utf8") as f:
@@ -188,19 +204,69 @@ def gate_recordings(corpora):
     return list(read_gate(corpora).get("recordings") or []) if VOLUNTEERS in corpora else None
 
 
+def gate_volunteers(corpora):
+    """The full ids of the volunteers behind those recordings, from the same mark. None as for gate_recordings."""
+    return list(read_gate(corpora).get("volunteer_ids") or []) if VOLUNTEERS in corpora else None
+
+
+def model_folder(models, public, no_release):
+    """
+    Where the checkpoints go without --model_dir. Each kind has a folder of its own, so that a test with
+    --no-release never leaves its mark on a model that is meant for a release.
+    """
+    return os.path.join(models, "ToucanTTS_Quenya" + ("_experimental" if not public else
+                                                      "_no_release" if no_release else ""))
+
+
 def mix_problem(corpora):
     """
     Why one model may not learn from all of these corpora, or None. The volunteers' corpus is never trained
     together with any other corpus, the thesis corpora included: a model that learned from another corpus is never
-    published, and the volunteers' consent covers training a public model only.
+    published, and the volunteers consented to training so that a model can be published later.
     """
     others = sorted(set(corpora) - set(PUBLIC_CORPORA))
     if VOLUNTEERS not in corpora or not others:
         return None
     return (f"the {VOLUNTEERS} corpus is never trained together with {' or '.join(others)}: a model that learned "
-            "from any other corpus is never published, and the volunteers' consent covers training a public model "
-            f"only. Train on {VOLUNTEERS} alone or on the other corpora alone, each in a folder of its own and not "
+            "from any other corpus is never published, and the volunteers consented to training so that a model can "
+            f"be published later. Train on {VOLUNTEERS} alone or on the other corpora alone, each in a folder of its own and not "
             "from a checkpoint of the other")
+
+
+def never_publish(info):
+    """Whether a training.json (or None) marks its model as never publishable. Anything but a plain "false" does."""
+    return (info or {}).get(NEVER_PUBLISH, False) is not False
+
+
+def voices_heard(infos, clips=()):
+    """
+    The volunteers behind some lists of recordings, as the first 8 characters of their ids. infos: training.json
+    contents or marks of a gated download, or None; clips: the audio files of the Volunteers corpus. Each names its
+    volunteers in its own way, and all of them count.
+    """
+    found = set()
+    for info in infos:
+        info = info or {}
+        found |= {str(volunteer)[:8] for volunteer in info.get("volunteer_ids") or []}
+        speakers = [*(info.get("volunteer_recordings") or []), *(info.get("recordings") or [])]
+        found |= {str(speaker).split("_")[0][1:] for speaker in speakers}  # v<8 characters>_<recording>
+    return found | {os.path.basename(path).split("_")[0][1:] for path in clips}
+
+
+def no_release_problem(volunteers):
+    """
+    Why a model that can never be published may not learn from these volunteers, or None. Volunteers consented to
+    training so that a model can be published later. A model with the mark never can be, so it is for one voice, the
+    maintainer's own.
+    """
+    if len(volunteers) == 1:
+        return None
+    if not volunteers:
+        return ("a model that can never be published (--no-release) is only for the maintainer's own voice, and it is "
+                "unknown whose recordings these are")
+    return (f"a model that can never be published (--no-release) is only for the maintainer's own voice, and these "
+            f"are the recordings of {len(volunteers)} volunteers. They consented to training so that a model can be "
+            "published later")
 
 
 def heard_before(save_dir, base=None):
@@ -249,7 +315,12 @@ def main():
                         help="train on exactly these corpora instead (e.g. --corpora Glaemscrafu for a test run)")
     parser.add_argument("--resume_checkpoint", default=None, help="continue from this checkpoint instead of the pretrained model")
     parser.add_argument("--resume", action="store_true", help="resume the previous run in the model folder")
-    parser.add_argument("--model_dir", default=None, help="where to save checkpoints (default: Models/ToucanTTS_Quenya[_experimental])")
+    parser.add_argument("--model_dir", default=None,
+                        help="where to save checkpoints (default: Models/ToucanTTS_Quenya[_experimental or _no_release])")
+    parser.add_argument("--no-release", action="store_true",
+                        help="a test with your own voice only: mark the model as never publishable, so that "
+                             "quenya_tts.publish refuses it and everything trained from it, for good. Refused with "
+                             "the recordings of more than one volunteer")
     parser.add_argument("--steps", type=int, default=5000)
     parser.add_argument("--checkpoint_every", type=int, default=250,
                         help="save a checkpoint (and best.pt) every this many steps; Toucan's default is once per epoch, "
@@ -268,14 +339,14 @@ def main():
     from quenya_tts.toucan import MODEL_DIR, PROXY_LANGUAGE, QuenyaPhonemizer, setup_toucan, toucan_file
 
     public = not args.experimental and set(args.corpora or PUBLIC_CORPORA) <= set(PUBLIC_CORPORA)
-    save_dir = os.path.abspath(args.model_dir) if args.model_dir else os.path.join(
-        MODEL_DIR, "ToucanTTS_Quenya" + ("" if public else "_experimental"))
+    save_dir = os.path.abspath(args.model_dir) if args.model_dir else model_folder(MODEL_DIR, public, args.no_release)
     resume_checkpoint = os.path.abspath(args.resume_checkpoint) if args.resume_checkpoint else None
     corpora = args.corpora or (EXPERIMENTAL_CORPORA if args.experimental else PUBLIC_CORPORA)
     refused = check_corpora(corpora, args.wandb)
     if refused:
         parser.exit(1, f"Training refused: {refused}.\n")
     recordings = gate_recordings(corpora)
+    volunteer_ids = gate_volunteers(corpora)
     downloaded_at = gate_time(corpora)
     base = None
     if resume_checkpoint:
@@ -285,6 +356,13 @@ def main():
     refused = folder_problem(save_dir) or mix_problem(set(corpora) | heard_before(save_dir, base))
     if refused:
         parser.exit(1, f"Training refused: {refused}.\n")
+    earlier = read_info(save_dir)
+    if VOLUNTEERS in set(corpora) | heard_before(save_dir, base) and (
+            args.no_release or never_publish(base) or never_publish(earlier)):
+        clips = read_transcripts(VOLUNTEERS) if VOLUNTEERS in corpora else ()
+        refused = no_release_problem(voices_heard([read_gate(corpora), base, earlier], clips))
+        if refused:
+            parser.exit(1, f"Training refused: {refused}.\n")
     phonemize = QuenyaPhonemizer()
     transcripts = {name: read_phonemized(name, phonemize) for name in corpora}  # before changing directory
     seconds = volunteer_seconds(transcripts[VOLUNTEERS]) if VOLUNTEERS in corpora else None
@@ -301,7 +379,8 @@ def main():
 
     device = torch.device("cuda")
     os.makedirs(save_dir, exist_ok=True)
-    write_training_info(save_dir, corpora, public, recordings, seconds, base, downloaded_at)
+    write_training_info(save_dir, corpora, public, recordings, seconds, base, downloaded_at, volunteer_ids,
+                        args.no_release)
 
     datasets = [prepare_tts_corpus(transcript_dict=transcripts[name],
                                    corpus_dir=os.path.join(PREPROCESSING_DIR, "Quenya_" + name),

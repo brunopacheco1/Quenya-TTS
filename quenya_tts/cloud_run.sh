@@ -25,11 +25,11 @@
 #   STEPS           training steps
 #   BATCH_SIZE      training batch size
 #   TRAIN_SECONDS   stop training after this long, so the results can still be copied back before the time limit
-#   KEEP_CHECKPOINT 1 copies best.pt to out/private (it holds a volunteer's voice: keep it private)
-#   SMALL_GROUP_CONSENT  1 passes --small-group-consent to quenya_tts.publish: only when every volunteer in the
-#                 group agreed separately to a release with so few voices
-#   FOR_MODELS      1 trains only on volunteers who agreed to the publication of the models themselves (download
-#                 --for-models): for a model whose file is to be published
+#   KEEP_CHECKPOINT 1 copies best.pt to out/private, also when the release is refused (it holds a volunteer's voice:
+#                 keep it private, and never publish it)
+#   NO_RELEASE      1 trains for a test with the maintainer's own voice and makes no release: the model is marked as
+#                 never publishable (train --no-release), so the licence is not checked, and nothing reads with it.
+#                 It is refused when the download holds more than one volunteer
 #   STORAGE_ENDPOINT, STORAGE_REGION, STORAGE_ACCESS_KEY_ID, STORAGE_SECRET_ACCESS_KEY, STORAGE_KEY   (fetch only)
 set -euo pipefail
 
@@ -49,10 +49,12 @@ fail() {
 }
 
 [[ "${COMMIT:-}" =~ ^[0-9a-f]{40}$ ]] || fail "COMMIT must be a full commit id, not '${COMMIT:-}'."
-RELEASE_OPTIONS=()
-if [ "${SMALL_GROUP_CONSENT:-0}" = 1 ]; then RELEASE_OPTIONS+=(--small-group-consent); fi
-DOWNLOAD_OPTIONS=(--for-training)
-if [ "${FOR_MODELS:-0}" = 1 ]; then DOWNLOAD_OPTIONS+=(--for-models); fi
+case "${NO_RELEASE:-0}" in
+    0 | 1) ;;
+    *) fail "NO_RELEASE must be 0 or 1, not '${NO_RELEASE}'." ;;
+esac
+TRAIN_OPTIONS=()
+if [ "${NO_RELEASE:-0}" = 1 ]; then TRAIN_OPTIONS+=(--no-release); fi
 case "${PHASE:-}" in
     fetch | train) ;;
     *) fail "PHASE must be fetch or train, not '${PHASE:-}'." ;;
@@ -115,12 +117,18 @@ echo "== Fetching the accepted recordings"
 python3 -m venv "$RUN/fetch"
 "$RUN/fetch/bin/pip" install -q --disable-pip-version-check --require-hashes --only-binary :all: \
     -r requirements-fetch.txt
-"$RUN/fetch/bin/python" -m quenya_tts.volunteers download -o "$RUN/volunteers" "${DOWNLOAD_OPTIONS[@]}" | tee "$OUT/download.log"
+"$RUN/fetch/bin/python" -m quenya_tts.volunteers download -o "$RUN/volunteers" --for-training | tee "$OUT/download.log"
 # The keys are not needed any more. The rest runs in a session of its own that never gets them (PHASE=train).
 unset STORAGE_ENDPOINT STORAGE_REGION STORAGE_ACCESS_KEY_ID STORAGE_SECRET_ACCESS_KEY STORAGE_KEY
-# Before hours of training: could a model trained on these recordings be released at all?
-"$RUN/fetch/bin/python" -m quenya_tts.publish --precheck --voices "$RUN/volunteers" \
-    ${RELEASE_OPTIONS[@]+"${RELEASE_OPTIONS[@]}"} | tee "$OUT/precheck.log"
+if [ "${NO_RELEASE:-0}" = 1 ]; then
+    echo "== No release: the model of this run is only a test and can never be published"
+    grep -q "^python -m quenya_tts.prepare_corpus" "$OUT/download.log" || fail "nothing to train on (see the message above)."
+    # Such a test is for one voice only, the maintainer's own: the consent of the others does not cover it.
+    "$RUN/fetch/bin/python" -m quenya_tts.publish --precheck --no-release --voices "$RUN/volunteers" | tee "$OUT/precheck.log"
+else
+    # Before hours of training: could a model trained on these recordings be released at all?
+    "$RUN/fetch/bin/python" -m quenya_tts.publish --precheck --voices "$RUN/volunteers" | tee "$OUT/precheck.log"
+fi
 
 # Nothing after this point needs root. The cloud image lets this user become root without a password: take that
 # away, so that the software installed in the next phase, which is not pinned, cannot either. (The power-off at
@@ -192,23 +200,32 @@ EOF
 echo "== Training ($STEPS steps, at most $((TRAIN_SECONDS / 60)) min)"
 # Toucan saves best.pt every 250 steps, so a run stopped by the time limit still has a model.
 timeout --signal=INT "$TRAIN_SECONDS" "$PY" -m quenya_tts.train --gpu_id 0 --corpora Volunteers \
-    --steps "$STEPS" --batch_size "$BATCH_SIZE" 2>&1 | grep -v Warning | tee "$OUT/train.log" || true
+    --steps "$STEPS" --batch_size "$BATCH_SIZE" ${TRAIN_OPTIONS[@]+"${TRAIN_OPTIONS[@]}"} 2>&1 | grep -v Warning | tee "$OUT/train.log" || true
 BEST=$(ls Models/ToucanTTS_Quenya*/best.pt | tail -1)
 
-echo "== Releasing with an artificial voice"
-"$PY" -m quenya_tts.publish "$BEST" --voices "$RUN/volunteers" -o "$OUT/release" --device cuda \
-    ${RELEASE_OPTIONS[@]+"${RELEASE_OPTIONS[@]}"}
-# What the model heard (the recordings by their speaker names): quenya_tts.volunteers --runs reads it later, to
-# tell whether this release learned from someone who has left since. Keep it private, like the download itself.
+# What the model heard (the recordings by their speaker names, and the volunteers' ids): quenya_tts.volunteers --runs
+# reads it later, to tell whether this release learned from someone who has left since. Keep it private, like the
+# download itself. It is copied before the release, so that it comes back also when the release is refused.
 cp "$(dirname "$BEST")/training.json" "$OUT/training.json"
+if [ "${KEEP_CHECKPOINT:-0}" = 1 ]; then
+    mkdir -p "$OUT/private" && cp "$BEST" "$(dirname "$BEST")/training.json" "$OUT/private/"
+fi
+if [ "${NO_RELEASE:-0}" = 1 ]; then
+    echo "== Done ($PHASE): no release was made, and this model can never be published"
+    exit 0
+fi
+
+echo "== Releasing with an artificial voice"
+# publish keeps the model file in TMPDIR, on the encrypted disk and outside $OUT, until it has passed its checks: what
+# is in $OUT is copied back also from a run that failed or reached its time limit. The one exception is the checkpoint
+# you ask for with --keep-checkpoint (KEEP_CHECKPOINT, above): it comes back also when the release is refused. It holds
+# a volunteer's voice, and is never to be published.
+"$PY" -m quenya_tts.publish "$BEST" --voices "$RUN/volunteers" -o "$OUT/release" --device cuda
 "$PY" -m quenya_tts.read "Elen síla lúmenn' omentielvo." --model "$OUT/release/quenya_tts.pt" --device cuda \
     -o "$OUT/elen_sila.wav" 2>/dev/null
 "$PY" -m quenya_tts.read "Ma quetilyë Quenya? Quetin Quenya." --model "$OUT/release/quenya_tts.pt" --device cuda \
     -o "$OUT/dialogue.wav" 2>/dev/null
 "$PY" -m quenya_tts.watermark check "$OUT/elen_sila.wav" "$OUT/dialogue.wav" 2>/dev/null | tee "$OUT/watermark.txt"
-if [ "${KEEP_CHECKPOINT:-0}" = 1 ]; then
-    mkdir -p "$OUT/private" && cp "$BEST" "$(dirname "$BEST")/training.json" "$OUT/private/"
-fi
 
 fi # PHASE
 echo "== Done ($PHASE)"

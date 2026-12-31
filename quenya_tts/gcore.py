@@ -11,8 +11,14 @@ Every run has a time limit (--max-hours, 6 by default), enforced three times:
 
 The volunteer recordings go straight from the site's storage to the machine and are deleted with it. What comes
 back here is the release (artificial voice), watermarked samples, logs and training.json (which recordings the
-model heard), plus the checkpoint with --keep-checkpoint. The logs and training.json hold volunteers' ids: keep
-them private. (The checkpoint holds a volunteer's voice: keep it on an encrypted disk, never publish it.)
+model heard, and whose they are), plus the checkpoint with --keep-checkpoint. The logs and training.json hold
+volunteers' ids: keep them private. (The checkpoint comes back also when the release is refused. It holds a volunteer's
+voice: keep it on an encrypted disk, never publish it.)
+
+--no-release trains without making a release: for a test with the maintainer's own voice only. The model is marked as
+never publishable, and volunteers agreed only to the training of models that can be published later. So the run stops
+after the download, before any training, when that holds more than one volunteer. Only the logs and training.json come
+back, plus the checkpoint with --keep-checkpoint. Nothing lifts the smallest group for a release itself.
 
 On the machine, everything the run writes is on a disk encrypted with a key that exists only in its memory (see
 cloud_run.sh). The power-off at the time limit is therefore enough to make the recordings unreadable, even if this
@@ -302,11 +308,12 @@ def train(args, client):
         sys.exit("--watchdog needs GCORE_WATCHDOG_API_KEY (a second API key, with the fewest rights Gcore "
                  "allows and an expiry date within a day).")
     commit = local_commit()
-    # the run ends with a release, which is refused without the licence's text: better to know before paying
-    from quenya_tts.publish import licence_problem
-    problem = licence_problem()
-    if problem:
-        sys.exit(f"No machine was created: {problem}. The run ends with a release, which would be refused.")
+    if not args.no_release:
+        # the run ends with a release, which is refused without the licence's text: better to know before paying
+        from quenya_tts.publish import licence_problem
+        problem = licence_problem()
+        if problem:
+            sys.exit(f"No machine was created: {problem}. The run ends with a release, which would be refused.")
     region = client.cloud.regions.get(client.cloud_region_id)
     if not in_eu(region.country):
         sys.exit(f"{region.display_name} ({region.country}) is outside the European Union: volunteer recordings "
@@ -351,8 +358,7 @@ def run_on(machine, args, client, deadline, output, tmp, commit):
         "BRANCH": args.branch, "COMMIT": commit, "STEPS": args.steps, "BATCH_SIZE": args.batch_size,
         "TRAIN_SECONDS": max(60, int(remaining - (SETUP_MINUTES + WRAP_UP_MINUTES) * 60)),
         "KEEP_CHECKPOINT": int(args.keep_checkpoint),
-        "SMALL_GROUP_CONSENT": int(args.small_group_consent),
-        "FOR_MODELS": int(args.for_models),
+        "NO_RELEASE": int(args.no_release),
     }
     with open(RUN_SCRIPT, encoding="utf8") as f:
         script = f.read()
@@ -420,14 +426,14 @@ def main():
     run.add_argument("--user", default="ubuntu", help="SSH user of the image")
     run.add_argument("--branch", default="ToucanTTS",
                      help="Quenya-TTS branch to clone; the machine trains with this checkout's commit (push it first)")
-    run.add_argument("--small-group-consent", action="store_true",
-                     help="release although fewer volunteers than the site's minimum are in the model: only when "
-                          "every one of them agreed separately to that (in a test with your own voice only, you)")
-    run.add_argument("--for-models", action="store_true",
-                     help="train only on volunteers who agreed to the publication of the models themselves: for a "
-                          "model whose file is to be published")
+    run.add_argument("--no-release", action="store_true",
+                     help="a test with your own voice only: train without making a release. Refused when the "
+                          "download holds more than one volunteer. The model is marked as never publishable, and no "
+                          "reading of it is made. Only the logs and training.json come back, and the checkpoint "
+                          "with --keep-checkpoint")
     run.add_argument("--keep-checkpoint", action="store_true",
-                     help="also copy best.pt back (it holds a volunteer's voice: keep it private)")
+                     help="also copy best.pt back, even when the release is refused (it holds a volunteer's voice: "
+                          "keep it private, and never publish it)")
     run.add_argument("--watchdog", action="store_true",
                      help="let the machine also delete itself at the time limit (needs GCORE_WATCHDOG_API_KEY). "
                           "Optional: the power-off at the limit already makes the recordings unreadable. The key is "

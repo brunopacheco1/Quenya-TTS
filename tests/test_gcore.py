@@ -181,7 +181,9 @@ class MachineTest(unittest.TestCase):
 class CommitTest(unittest.TestCase):
 
     def git(self, repo, *args):
-        return subprocess.run(["git", "-C", repo, "-c", "user.name=t", "-c", "user.email=t@example.org", *args],
+        # not signed, whatever the settings of the person who runs the tests: a signature may wait for a password
+        return subprocess.run(["git", "-C", repo, "-c", "user.name=t", "-c", "user.email=t@example.org",
+                               "-c", "commit.gpgsign=false", *args],
                               check=True, capture_output=True, text=True).stdout.strip()
 
     def test_the_commit_of_the_checkout(self):
@@ -201,14 +203,17 @@ class CommitTest(unittest.TestCase):
 
 class CopyBackTest(unittest.TestCase):
 
-    def run_on(self, scp_result):
+    def run_on(self, scp_result, no_release=False):
         """What run_on returns when both sessions on the machine worked and scp ended with this exit code."""
         args = NS(user="ubuntu", watchdog=False, branch="b", steps=10, batch_size=1, keep_checkpoint=False,
-                  small_group_consent=False, for_models=False)
+                  no_release=no_release)
         commands = []
+        self.sent = []
 
         def run(command, **kwargs):
             commands.append(command[0])
+            if command[0] == "ssh":
+                self.sent.append(kwargs["input"])
             return NS(returncode=scp_result if command[0] == "scp" else 0)
         with tempfile.TemporaryDirectory() as tmp, mock.patch("quenya_tts.gcore.subprocess.run", run), \
                 mock.patch("quenya_tts.gcore.wait_for_ssh"), mock.patch("sys.stderr"), \
@@ -221,6 +226,43 @@ class CopyBackTest(unittest.TestCase):
     def test_a_run_whose_results_were_not_copied_back_has_failed(self):
         self.assertTrue(self.run_on(0))
         self.assertFalse(self.run_on(1))
+
+    def test_both_sessions_are_told_whether_a_release_is_made(self):
+        for no_release, value in ((False, 0), (True, 1)):
+            self.run_on(0, no_release)
+            self.assertEqual([f"export NO_RELEASE={value}\n" in sent for sent in self.sent], [True, True])
+
+
+class TrainCommandTest(unittest.TestCase):
+
+    def start(self, *options):
+        """Starts "train" with a licence that is not complete, and stops it where it asks Gcore for the region."""
+        class Asked(Exception):
+            pass
+
+        def regions(region_id):
+            raise Asked()
+        client = NS(cloud=NS(regions=NS(get=regions)), cloud_region_id=1)
+        command = ["gcore", "train", "--ssh-key-name", "k", "-o", "unused", *options]
+        with mock.patch("sys.argv", command), mock.patch.dict("sys.modules", {"gcore": NS(Gcore=lambda: client)}), \
+                mock.patch.dict(os.environ, {name: "x" for name in gcore.STORAGE_SETTINGS}), \
+                mock.patch.object(gcore, "local_commit", return_value="0123abcd" * 5), \
+                mock.patch("quenya_tts.publish.licence_problem", return_value="the licence is not complete"), \
+                mock.patch("sys.stderr"):
+            try:
+                gcore.main()
+            except Asked:
+                return "went on"
+            except SystemExit as stop:
+                return stop.code
+
+    def test_the_licence_is_needed_for_a_release_only(self):
+        self.assertIn("No machine was created: the licence is not complete", self.start())
+        self.assertEqual(self.start("--no-release"), "went on")
+
+    def test_nothing_lifts_the_smallest_group_or_asks_for_a_consent_to_publish(self):
+        for option in ("--small-group-consent", "--for-models"):
+            self.assertEqual(self.start(option), 2, "an unknown option")
 
 
 class RunStartTest(unittest.TestCase):
@@ -318,6 +360,91 @@ class RunScriptTest(unittest.TestCase):
         result = subprocess.run(["bash", "-s"], input=gcore.run_input(start + mounted, base), text=True,
                                 capture_output=True)
         self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_the_gone_options_are_nowhere_in_the_script(self):
+        with open(gcore.RUN_SCRIPT) as f:
+            script = f.read()
+        for gone in ("small-group", "SMALL_GROUP", "for-models", "FOR_MODELS"):
+            self.assertNotIn(gone, script)
+
+    def run_part(self, first, last, no_release, files=(), works=True):
+        """
+        Runs the start of the script and then its part from the line that starts with `first` up to the one that
+        starts with `last`, in a folder of its own, with stand-ins for the programs of the machine that only note how
+        they were called (works: and whether they succeed). Returns (exit code, what was printed, the calls, the folder with the results).
+        """
+        with open(gcore.RUN_SCRIPT, encoding="utf8") as f:
+            script = f.read()
+        home = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, home)
+        run = os.path.join(home, "run")
+        calls = os.path.join(home, "calls")
+        for program in (os.path.join(run, "fetch", "bin", "python"), os.path.join(run, "py311", "bin", "python")):
+            os.makedirs(os.path.dirname(program))
+            with open(program, "w") as f:
+                f.write(f'#!/bin/sh\necho "$@" >> {calls}\nexit {0 if works else 1}\n')
+            os.chmod(program, 0o755)
+        os.makedirs(os.path.join(run, "out"))
+        for name, text in files:
+            os.makedirs(os.path.dirname(os.path.join(run, name)), exist_ok=True)
+            with open(os.path.join(run, name), "w") as f:
+                f.write(text)
+        start = script[:script.index('if [ "$PHASE" = fetch ]; then')]
+        part = script[script.index(f"\n{first}") + 1:script.index(f"\n{last}") + 1]
+        self.assertNotIn("sudo", start + part)
+        settings = {"COMMIT": "0123abcd" * 5, "PHASE": "train", "HOME": home, "NO_RELEASE": no_release, "STEPS": 10,
+                    "BATCH_SIZE": 1, "TRAIN_SECONDS": 60, "KEEP_CHECKPOINT": 1}
+        # "timeout" is not on every computer; the stand-in runs the command without a limit
+        body = 'timeout() { shift 2; "$@"; }\ncd "$RUN"\n' + part
+        result = subprocess.run(["bash", "-s"], input=gcore.run_input(start + body, settings), text=True,
+                                capture_output=True)
+        made = ""
+        if os.path.exists(calls):
+            with open(calls) as f:
+                made = f.read()
+        return result.returncode, result.stdout + result.stderr, made, os.path.join(run, "out")
+
+    def test_before_the_training_the_download_is_checked_for_a_release_or_for_a_test(self):
+        log = [("out/download.log", "python -m quenya_tts.prepare_corpus --audio x\n")]
+        part = ('if [ "${NO_RELEASE:-0}" = 1 ]; then\n    echo "== No release', "# Nothing after this point needs root")
+        code, _, calls, _ = self.run_part(*part, 0, log)
+        self.assertEqual(code, 0)
+        self.assertIn("quenya_tts.publish --precheck", calls)
+        self.assertNotIn("--no-release", calls)
+        code, said, calls, _ = self.run_part(*part, 1, log)
+        self.assertEqual(code, 0)
+        self.assertIn("quenya_tts.publish --precheck --no-release", calls, "whether it holds one volunteer only")
+        self.assertIn("can never be published", said)
+        code, said, _, _ = self.run_part(*part, 1, [("out/download.log", "0 accepted recordings\n")])
+        self.assertEqual(code, 1, "a test without recordings stops before the hours of training too")
+        self.assertIn("nothing to train on", said)
+        code, _, _, _ = self.run_part(*part, 1, log, works=False)
+        self.assertNotEqual(code, 0, "a refused test stops the run before the hours of training")
+
+    def test_a_test_is_marked_and_makes_no_release(self):
+        model = [("Models/ToucanTTS_Quenya/best.pt", "weights"), ("Models/ToucanTTS_Quenya/training.json", "{}")]
+        part = ('echo "== Training', "fi # PHASE")
+        code, said, calls, out = self.run_part(*part, 0, model)
+        self.assertEqual(code, 0, said)
+        self.assertNotIn("--no-release", calls)
+        self.assertLess(calls.index("quenya_tts.train"), calls.index("quenya_tts.publish"))
+        self.assertIn("quenya_tts.read", calls)
+        code, said, calls, out = self.run_part(*part, 1, model)
+        self.assertEqual(code, 0, said)
+        self.assertIn("--no-release", calls)
+        for tool in ("quenya_tts.publish", "quenya_tts.read"):
+            self.assertNotIn(tool, calls)
+        self.assertEqual(sorted(os.listdir(out)), ["private", "train.log", "training.json"])
+        self.assertIn("this model can never be published", said)
+
+    def test_whether_to_release_is_said_as_0_or_1(self):
+        with open(gcore.RUN_SCRIPT) as f:
+            script = f.read()
+        start = script[:script.index('if [ "$PHASE" = fetch ]; then')]
+        for value, code in ((0, 0), (1, 0), ("yes", 1), ("true", 1)):
+            result = subprocess.run(["bash", "-s"], text=True, capture_output=True, input=gcore.run_input(
+                start, {"COMMIT": "0123abcd" * 5, "PHASE": "train", "NO_RELEASE": value}))
+            self.assertEqual(result.returncode, code, value)
 
     def test_commit_must_be_a_full_id(self):
         # the script stops before touching anything when COMMIT is missing or not a commit id. Only its start runs
