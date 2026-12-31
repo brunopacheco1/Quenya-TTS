@@ -13,8 +13,8 @@ as the site (/etc/quenya-voices.env on its server):
 Download what reviewers accepted (only the lines they marked good), then build the corpus:
 
     python -m quenya_tts.volunteers download -o ~/volunteers
-    python -m quenya_tts.volunteers download -o ~/volunteers --for-training   # refuses until training is allowed
-    python -m quenya_tts.volunteers download -o ~/volunteers --for-training --runs ~/quenya-runs
+    python -m quenya_tts.volunteers download -o ~/volunteers --for-training --series 2027-a   # refuses until allowed
+    python -m quenya_tts.volunteers download -o ~/volunteers --for-training --series 2027-a --runs ~/quenya-runs
 
 Each accepted recording lands in its own folder, <volunteer>/<recording>/<line id>.wav, and the command prints the
 prepare_corpus call for each. volunteers.tsv says how to credit each volunteer. rules.json keeps the site's rules
@@ -35,7 +35,11 @@ Every run, before it downloads anything:
   (<runs>/<run>/release/quenya_tts.pt) of runs that learned from someone who has since withdrawn their consent,
   or who has since taken back a consent to the publication of models (terms of 2026-12-19 and before). If the site
   deleted the account itself, the file stays and a line that starts with !!! says what that means: a model that is
-  not published yet never will be, because nobody is left to say yes to it.
+  not published yet never will be, because nobody is left to say yes to it;
+- with --runs too, deletes the released model file whose model test (step 2, quenya_tts.model_tests) ended without a
+  yes from everyone, or to which somebody took their yes back. It is found by its SHA-256, whatever its folder says.
+  A published model is never deleted in silence: a line that starts with !!! says by when it must be taken down, and
+  its file goes once that is noted (model_tests close).
 And after the download, it deletes the local copies this run does not use: recordings of volunteers who are left
 out now, or still in their waiting time. So the folder holds exactly what may be trained on.
 So run it before every training.
@@ -67,23 +71,36 @@ whatever its age.
 When a volunteer withdrew their consent in the last weeks and had accepted recordings, it says so, with the day
 by which a published model that learned from them must leave the project's pages: one month, as the site's
 Privacy Notice promises. It says the same when a volunteer took back only a consent to the publication of the
-models, which the terms of 2026-12-19 and before asked for by itself. (An account the site deleted for lack of
-use, or whose invitation was ended, is not a withdrawal: a published model may stay unless the person asks.)
+models, which the terms of 2026-12-19 and before asked for by itself. (An account the site deleted by itself is not a
+withdrawal: nobody used it for years, its recordings stayed unused for 12 months, or its invitation was ended. A
+published model may stay then, unless the person asks, or had taken back their yes to it before.)
 
 A volunteer is always left out when their consent record is missing, their licence is not "training-only", it
 does not say which terms it was given to, they consented to an older version of the terms than the site's
 consent_minimum_version, or they did not tick the consent to training and testing (train_and_test). That is step 1
 of the consent, and no yes to publishing: the yes of step 2 is asked for each model by itself, once it can be heard.
-No consent this download reads is ever one to publish a model.
+No consent this download reads is ever one to publish a model. Someone whose invitation to the site was ended while
+their data was kept (volunteers/<volunteer>/ended.json) is left out too: they cannot sign in to answer anything.
 
 --for-training enforces the promises on the site's Privacy Notice: no training before the accepted speech of
 all volunteers reaches the minimum (minimum_training_minutes in the site's site.json), and none in the waiting
 period after it first did (training_wait_days). The site records both in stats/milestones.json when the minimum
 is reached; the defaults below are only used to report progress before that. It also leaves out every recording
-accepted less than recording_wait_days ago, so that each volunteer has time to change their mind. Once all of
-this has passed, it writes training-allowed.json into the download folder, with the list of the recordings it
-may train on and the full ids of their volunteers; the printed prepare_corpus calls copy it into the corpus,
-quenya_tts.train refuses the volunteers' corpus without it and notes both lists in the model's training.json, and
+accepted less than recording_wait_days ago, so that each volunteer has time to change their mind.
+
+It needs --series: before every new series of trainings people are asked "include me" (quenya_tts.model_tests ask), and
+only those who said "in" before the question closed, and did not take it back since, are used. Before that it refuses.
+Their answers are read again when everything is fetched: whoever took "include me" back meanwhile is taken out. If a
+model of the series did not get everyone's yes, the training can be repeated with --without-test <name of its test>:
+that takes the recordings that trained that model, and leaves out everyone who said no, took their yes back, is gone, or
+let their own time run out without an answer. Whoever still had time when that test was closed stays in. Who said what
+is never printed, only how many are left out. Right after the download the size of the group is checked:
+with fewer than 5 volunteers, or more than half of the speech from one, no training is allowed. The one exception is
+a single volunteer: the maintainer, for a test that is never released (quenya_tts.train --no-release).
+
+Once all of this has passed, it writes training-allowed.json into the download folder, with the series, the list of
+the recordings it may train on and the full ids of their volunteers; the printed prepare_corpus calls copy it into the
+corpus, quenya_tts.train refuses the volunteers' corpus without it and notes both lists in the model's training.json, and
 quenya_tts.publish refuses a model that was trained on other recordings than the download it is given. The ids say
 whom to ask in step 2. Keep both files private.
 
@@ -110,6 +127,7 @@ import os
 import re
 import shlex
 import shutil
+import wave
 
 from quenya_tts import toucan
 from quenya_tts.corpora import GATE_FILE, VOLUNTEERS, corpus_root
@@ -120,6 +138,7 @@ SITE = {"minimum_training_minutes": 60, "training_wait_days": 30}
 # that every version of the consent is accepted.
 RULES = {"consent_minimum_version": None, "recording_wait_days": 30, "minimum_volunteers": 5,
          "maximum_share_percent": 50}
+BUCKET = "quenya-recordings"  # the site's bucket, if STORAGE_BUCKET does not name another
 PUBLIC_MODEL = "ToucanTTS_Quenya"  # the model folder quenya_tts.train uses for the public model
 # Names from the storage become folders and files on this computer, so only what the site writes is taken, as a
 # whole (fullmatch): its scrambled volunteer ids, and for a recording or a line one plain name without a dot or
@@ -227,6 +246,9 @@ class Bucket:
         sealed = base64.b64encode(seal(self.key, b"{}", "metadata", key)).decode()
         self.client.put_object(Bucket=self.name, Key=key, Body=seal(self.key, data, "object", key),
                                ContentType="application/octet-stream", Metadata={"sealed": sealed})
+
+    def delete(self, key):
+        self.client.delete_object(Bucket=self.name, Key=key)
 
 
 def parse_time(text):
@@ -359,7 +381,9 @@ def record_entries(record):
     return [record] + [entry for entry in (earlier if isinstance(earlier, list) else []) if isinstance(entry, dict)]
 
 
-NOT_WITHDRAWN = ("ended", "inactive")  # the reasons the site writes for a deletion that was its own
+# The reasons the site writes for a deletion that was its own: an invitation that was ended, an account that nobody used,
+# recordings that stayed unused for 12 months
+NOT_WITHDRAWN = ("ended", "inactive", "unused")
 
 
 def all_withdrawals(records):
@@ -370,8 +394,8 @@ def all_withdrawals(records):
     record without a reason counts as a withdrawal. An earlier deletion of someone who came back is kept in the
     record's "earlier" list and counts too: each has its own month for a published model. A time that cannot be
     read is UNKNOWN_TIME: the withdrawal counts, as one made after everything local. And a reason that is none
-    of the site's counts as a withdrawal: only a deletion the record says was the site's own ("ended",
-    "inactive") is not one.
+    of the site's counts as a withdrawal: only a deletion the record says was the site's own (NOT_WITHDRAWN) is not
+    one.
     """
     found = []
     for record in records:
@@ -651,10 +675,11 @@ def remove_unused(output, downloaded):
     Deletes the local copies this download does not use: recordings of volunteers who are left out now (no
     consent to the current terms), or still in their waiting time. So the folder holds exactly what may be trained
     on, which is also what quenya_tts.publish compares a released voice with. Only folders named like the site's ids
-    are looked at. Returns how many recordings it deleted.
+    are looked at. Returns how many recordings it deleted. It prints numbers only: next to the line that says why
+    people are left out, an id would say who answered what.
     """
     kept = {os.path.normpath(folder) for folder, *_ in downloaded}
-    deleted = 0
+    deleted, people = 0, set()
     for volunteer in sorted(os.listdir(output)):
         folder = os.path.join(output, volunteer)
         if not VOLUNTEER_ID.fullmatch(volunteer) or not os.path.isdir(folder):
@@ -664,9 +689,12 @@ def remove_unused(output, downloaded):
             if os.path.isdir(path) and os.path.normpath(path) not in kept:
                 shutil.rmtree(path)
                 deleted += 1
-                print(f"deleted {volunteer}/{recording_id}: this download does not use it")
+                people.add(volunteer)
         if not os.listdir(folder):
             os.rmdir(folder)
+    if deleted:
+        print(f"deleted the local copies of {deleted} recording{'s' if deleted != 1 else ''} of {len(people)} "
+              f"volunteer{'s' if len(people) != 1 else ''}: this download does not use them")
     return deleted
 
 
@@ -700,7 +728,7 @@ def weights_publishable(release):
         return True
 
 
-def remove_release(released, info, started, withdrawn, taken, gone=None):
+def remove_release(released, info, started, withdrawn, taken, gone=None, down=()):
     """
     Deletes a released model file (release/quenya_tts.pt) that may no longer be kept ready to publish: the model
     learned from someone who has since withdrawn their consent, or, unless the file was never one to publish
@@ -709,8 +737,9 @@ def remove_release(released, info, started, withdrawn, taken, gone=None):
     withdrawn and taken; the printed line says that this is not known). started: when its recordings were fetched
     or its run began.
     gone: every deleted account ({volunteer id: time}), also those the site deleted by itself. Their models are
-    only said, not deleted: one that is published may stay, and nothing here knows whether it is. Returns whether
-    it said anything.
+    only said, not deleted: one that is published may stay, and nothing here knows whether it is. Unless it is one of
+    `down`: the SHA-256 of the published models to which somebody took their yes back (model_tests.to_take_down).
+    Returns whether it said anything.
     """
     learned = ("the model learned from a volunteer who has" if info is not None else
                "nothing with this release says whom the model learned from (no training.json), and a volunteer who "
@@ -731,6 +760,10 @@ def remove_release(released, info, started, withdrawn, taken, gone=None):
     if gone and heard_since_deleted(info, gone, started):
         learned = ("learned from a volunteer whose account was" if info is not None else
                    "may have learned from a volunteer (no training.json says from whom) whose account was")
+        if down and toucan.file_sha256(released) in down:
+            print(f"!!! {released}: the model {learned} deleted since. It is published, and a yes to it was taken back: "
+                  "it may not stay. Another line above says by when it must be down.")
+            return True
         print(f"!!! {released}: the model {learned} deleted since. If it is not published yet, it never will be: "
               "nobody is left to say yes to it, so delete the file. If it is published, it may stay unless the "
               "person asks.")
@@ -738,7 +771,7 @@ def remove_release(released, info, started, withdrawn, taken, gone=None):
     return False
 
 
-def check_release(folder, withdrawn, taken, gone=None):
+def check_release(folder, withdrawn, taken, gone=None, down=()):
     """
     The same for a release kept anywhere else than in a runs folder (check --release): <folder>/quenya_tts.pt.
     Its voice.json says when its recordings were fetched. A training.json in it, or one folder up as in a run
@@ -767,12 +800,12 @@ def check_release(folder, withdrawn, taken, gone=None):
               "compare it with the lines above by hand")
         return
     info = read_training_info(folder) or read_training_info(os.path.dirname(folder))
-    if not remove_release(released, info, started, withdrawn, taken, gone):
+    if not remove_release(released, info, started, withdrawn, taken, gone, down):
         print(f"checked {released}: nobody it learned from has withdrawn, or taken back a consent it needs, "
               f"since its recordings were fetched on {started.date().isoformat()}")
 
 
-def remove_old_checkpoints(runs, erasures, withdrawn=None, now=None, keep_days=CHECKPOINT_DAYS, taken=None):
+def remove_old_checkpoints(runs, erasures, withdrawn=None, now=None, keep_days=CHECKPOINT_DAYS, taken=None, down=()):
     """
     Cleans what quenya_tts.gcore brought back, in every <runs>/<run>:
     - private/ (the checkpoint kept with --keep-checkpoint, which holds a volunteer's voice): deleted when the
@@ -786,7 +819,7 @@ def remove_old_checkpoints(runs, erasures, withdrawn=None, now=None, keep_days=C
       The samples made with it stay on this computer; audio already published with the model may stay, and nothing
       else made with it is published.
     A run says what it heard in training.json (in private/, or next to release/); one that does not counts as
-    having heard everyone. erasures, withdrawn, taken (models_taken): {volunteer id: time}.
+    having heard everyone. erasures, withdrawn, taken (models_taken): {volunteer id: time}. down: see remove_release.
     """
     if not os.path.isdir(runs):
         return
@@ -807,7 +840,35 @@ def remove_old_checkpoints(runs, erasures, withdrawn=None, now=None, keep_days=C
                 delete_folder(private, "the run is older than an erasure, so its checkpoint may hold an erased voice")
             elif keep_days and now - started > datetime.timedelta(days=keep_days):
                 delete_folder(private, f"a kept checkpoint holds a volunteer's voice and is deleted after {keep_days} days")
-        remove_release(released, info, started, withdrawn, taken, erasures)
+        remove_release(released, info, started, withdrawn, taken, erasures, down)
+
+
+def released_files(runs, releases=()):
+    """The released model files in a folder of quenya_tts.gcore runs, and in these release folders."""
+    names = sorted(os.listdir(runs)) if runs and os.path.isdir(runs) else []
+    folders = [os.path.join(runs, run, "release") for run in names] + [os.path.normpath(folder) for folder in releases]
+    paths = [os.path.join(folder, RELEASE_FILE) for folder in folders]
+    return [path for path in dict.fromkeys(paths) if os.path.exists(path)]
+
+
+def models_to_take_down(tests, records):
+    """The SHA-256 of the published models to which somebody took their yes back (model_tests.to_take_down)."""
+    from quenya_tts import model_tests
+    names = model_tests.to_take_down(tests, records)
+    return {test.test.get("model_sha256") for test in tests if test.name in names}
+
+
+def say_untested(paths):
+    """
+    Says which released model files did not pass both automatic tests as they are on the disk. That deletes nothing:
+    the file may only need the test that its version of the tools did not have.
+    """
+    from quenya_tts.publish import automatic_tests_problem
+    for path in paths:
+        if os.path.exists(path):
+            problem = automatic_tests_problem(os.path.dirname(path))
+            if problem:
+                print(f"!!! {path}: nobody may listen to this model, and it may not be published: {problem}")
 
 
 def clean_up(bucket, output=None, runs=None, now=None, checkpoint_days=CHECKPOINT_DAYS, consents=None, download=True,
@@ -817,19 +878,22 @@ def clean_up(bucket, output=None, runs=None, now=None, checkpoint_days=CHECKPOIN
     with !!!): before any download, and by itself for the check command (download=False), which fetches no
     recording. It deletes the local copies, corpus, models and kept checkpoints that hold the voice of someone
     whose account was deleted, and the released model files that learned from someone who withdrew or took back
-    their consent to the publication of models. Before a download it also deletes the prepared corpus in any
-    case, and the mark of the earlier download: both are made again. consents: read_consents(bucket), if the
-    caller has them. releases: folders of releases kept outside `runs` (check_release). Returns {volunteer id:
-    time of the erasure}.
+    their consent to the publication of models, or whose model test ended without everyone's yes. Before a download
+    it also deletes the prepared corpus in any case, and the mark of the earlier download: both are made again.
+    consents: read_consents(bucket), if the caller has them. releases: folders of releases kept outside `runs`
+    (check_release). Returns {volunteer id: time of the erasure}.
     """
+    from quenya_tts import model_tests
     now = now or datetime.datetime.now(datetime.timezone.utc)
     if download:
         os.makedirs(output, exist_ok=True)
     records = read_erasure_records(bucket)
     erasures = read_erasures(records)
     consents = read_consents(bucket) if consents is None else consents
+    tests = model_tests.read_tests(bucket)
     for line in (unreadable_notices(records, now) + withdrawal_notices(records, now)
-                 + models_notices(consents, now, records=records)):
+                 + models_notices(consents, now, records=records)
+                 + model_tests.take_down_notices(tests, now, records)):
         print(f"!!! {line}")
     if output and os.path.isdir(output):
         remove_erased(output, erasures, now)
@@ -838,10 +902,16 @@ def clean_up(bucket, output=None, runs=None, now=None, checkpoint_days=CHECKPOIN
     else:
         remove_erased_corpus(erasures)
         remove_models(erasures)
+    down = models_to_take_down(tests, records)
     if runs:
-        remove_old_checkpoints(runs, erasures, withdrawals(records), now, checkpoint_days, models_taken(consents, records))
+        remove_old_checkpoints(runs, erasures, withdrawals(records), now, checkpoint_days, models_taken(consents, records),
+                               down)
     for folder in releases:
-        check_release(folder, withdrawals(records), models_taken(consents, records), erasures)
+        check_release(folder, withdrawals(records), models_taken(consents, records), erasures, down)
+    released = released_files(runs, releases)
+    model_tests.remove_ended(tests, released, now)
+    if not download:
+        say_untested(released)
     # an earlier download's mark does not cover a new one
     gate = os.path.join(output, GATE_FILE) if output and download else None
     if gate and os.path.exists(gate):
@@ -907,11 +977,25 @@ def volunteer_of(folder):
     return os.path.basename(os.path.dirname(os.path.normpath(folder)))
 
 
-def download(bucket, output, for_training=False, runs=None, now=None, checkpoint_days=CHECKPOINT_DAYS):
+def not_used(bucket, volunteer, series=None):
+    """
+    Why the recordings of someone whose consent stands are not used all the same, or None: their invitation to the
+    site was ended, or this series of trainings (a model_tests.Series) does not include them. Print it only with a
+    number of people, never with an id: it says what somebody answered.
+    """
+    if bucket.read_object(f"volunteers/{volunteer}/ended.json") is not None:
+        return "their invitation to the site was ended"
+    return series.problem(volunteer) if series else None
+
+
+def download(bucket, output, for_training=False, runs=None, now=None, checkpoint_days=CHECKPOINT_DAYS, series=None):
     """
     Downloads every accepted recording's good lines that may be used. Returns [(folder, speaker, consent,
-    recording, lines)]. for_training leaves out recordings still in their waiting time.
+    recording, lines)]. for_training leaves out recordings still in their waiting time, and needs series: the
+    model_tests.Series that says whose recordings, and which of them, this training may use.
     """
+    if for_training and series is None:
+        raise ValueError("a training needs a closed series of \"include me\"")
     now = now or datetime.datetime.now(datetime.timezone.utc)
     consents = read_consents(bucket)
     erasures = clean_up(bucket, output, runs, now, checkpoint_days, consents)
@@ -919,11 +1003,21 @@ def download(bucket, output, for_training=False, runs=None, now=None, checkpoint
     # the rules this download followed, for the steps after it, which do not read the storage
     write_json(os.path.join(output, "rules.json"), rules)
     left_out, waiting = {}, {}
-    for volunteer in sorted(consents):
-        reason = consent_problem(consents[volunteer], rules, erasures.get(volunteer), now)
+    not_included = {}  # {volunteer: why}, of those among them whose reason is only said with a number
+
+    def leave_out(volunteer, consent, erased_at):
+        """Leaves this volunteer out if their recordings may not be used. Returns whether their consent is why."""
+        reason = consent_problem(consent, rules, erased_at, now)
         if reason:
-            left_out[volunteer] = reason
             say_left_out(volunteer, reason)
+        else:
+            not_included[volunteer] = not_used(bucket, volunteer, series)
+        if reason or not_included[volunteer]:
+            left_out[volunteer] = reason or not_included[volunteer]
+        return bool(reason)
+
+    for volunteer in sorted(consents):
+        leave_out(volunteer, consents[volunteer], erasures.get(volunteer))
     downloaded = []
     deleted_at = {}  # of those who are fetched: when their account was deleted, if it was (they came back since)
     late = []  # the records of accounts deleted while this download ran
@@ -938,12 +1032,8 @@ def download(bucket, output, for_training=False, runs=None, now=None, checkpoint
         theirs = isinstance(record, dict) and record.get("volunteer") == volunteer
         erased_at = record_time(record) if theirs else erasures.get(volunteer)
         consent = read_consent(bucket, volunteer)
-        reason = consent_problem(consent, rules, erased_at, now)
-        if reason:
-            left_out[volunteer] = reason
-            say_left_out(volunteer, reason)
-            if theirs and erased_at != erasures.get(volunteer):
-                late.append(record)
+        if leave_out(volunteer, consent, erased_at) and theirs and erased_at != erasures.get(volunteer):
+            late.append(record)
         return consent, erased_at
 
     for volunteer, recording_id in accepted_markers(bucket):
@@ -957,6 +1047,10 @@ def download(bucket, output, for_training=False, runs=None, now=None, checkpoint
             if volunteer in left_out:
                 continue
             deleted_at[volunteer] = erased_at
+        if series and not series.uses(volunteer, recording_id):
+            reason = "the model of the earlier test was not trained on it"
+            waiting[reason] = waiting.get(reason, 0) + 1
+            continue
         consent = consents[volunteer]
         recording = bucket.read_object(f"recordings/{volunteer}/{recording_id}/recording.json")
         if not isinstance(recording, dict):
@@ -1009,6 +1103,9 @@ def download(bucket, output, for_training=False, runs=None, now=None, checkpoint
     for volunteer in sorted(deleted_at):
         look_again(volunteer)
     downloaded = [entry for entry in downloaded if volunteer_of(entry[0]) not in left_out]
+    reasons = [reason for reason in not_included.values() if reason]
+    for reason in sorted(set(reasons)):
+        print(f"left out {reasons.count(reason)} volunteer{'s' if reasons.count(reason) != 1 else ''}: {reason}")
     # First the download folder and its list, which need nothing but this download: they hold exactly what may be
     # used, whatever happens below. (remove_unused would delete the copies of an account deleted meanwhile too;
     # remove_erased says what they are.)
@@ -1024,7 +1121,9 @@ def download(bucket, output, for_training=False, runs=None, now=None, checkpoint
             print(f"!!! {line}")
         remove_models(gone)
         if runs:
-            remove_old_checkpoints(runs, gone, withdrawals(late), now, checkpoint_days, models_taken({}, late))
+            from quenya_tts import model_tests
+            remove_old_checkpoints(runs, gone, withdrawals(late), now, checkpoint_days, models_taken({}, late),
+                                   models_to_take_down(model_tests.read_tests(bucket), late))
     return downloaded
 
 
@@ -1043,16 +1142,71 @@ def write_volunteers(output, downloaded):
         writer.writerows(rows)
 
 
-def write_gate(output, now, accepted_seconds_total, downloaded=()):
+def allowed_series(bucket, name, without_test, now):
+    """
+    (the model_tests.Series a training may use now, the seconds of accepted speech of all volunteers). Raises
+    model_tests.Refused when no training may start: the rules of the site for every training (training_gate), or those
+    of the series. Reads no recording.
+    """
+    from quenya_tts import model_tests
+    total = sum(accepted_seconds(bucket).values())
+    reason = training_gate(total, bucket.read_json("stats/milestones.json"), now)
+    if reason:
+        raise model_tests.Refused(reason)
+    return model_tests.Series(bucket, name, now, without_test), total
+
+
+def training_problem(bucket, name, without_test=None, no_release=False, now=None):
+    """
+    Why a training of this series would be refused right after its download, or None, as far as it can be known without
+    fetching a recording: quenya_tts.gcore asks before it pays for a machine. Here only the people are counted; their
+    shares of the speech are looked at after the download. no_release: for a test, which is for one volunteer only
+    (quenya_tts.train --no-release). Names nobody.
+    """
+    from quenya_tts import model_tests
+    from quenya_tts.publish import MINIMUM_VOLUNTEERS
+    now = now or datetime.datetime.now(datetime.timezone.utc)
+    try:
+        series, _ = allowed_series(bucket, name, without_test, now)
+    except model_tests.Refused as refused:
+        return str(refused)
+    rules, erasures = read_rules(bucket), read_erasures(read_erasure_records(bucket))
+    included = sum(consent_problem(consent, rules, erasures.get(volunteer), now) is None
+                   and not_used(bucket, volunteer, series) is None for volunteer, consent in read_consents(bucket).items())
+    if included == 1 if no_release else included >= MINIMUM_VOLUNTEERS:
+        return None
+    return (f"the number of volunteers it could use is {included}, and " + (
+        "a test without a release is for the maintainer alone" if no_release else
+        f"a release needs at least {MINIMUM_VOLUNTEERS}"))
+
+
+def downloaded_group_problem(output, repeats=False):
+    """
+    Why the volunteers in a download are too few for any training, or None. A single volunteer is allowed, for a test
+    that is never released, but not when an earlier training is repeated: that is meant for a release.
+    """
+    from quenya_tts import publish
+    try:
+        seconds = publish.speech_seconds(output)
+        if len(seconds) == 1 and not repeats:
+            return None
+        return publish.group_problem(seconds, publish.release_rules(output))
+    except (OSError, EOFError, ValueError, wave.Error):
+        return "it cannot be read how much speech each volunteer has in it"
+
+
+def write_gate(output, now, accepted_seconds_total, downloaded=(), series=None):
     """
     The mark of a download that passed the training gate, with the recordings it may train on (their speaker
     names) and the full ids of the volunteers who made them: quenya_tts.train notes both in the model's
     training.json, and quenya_tts.publish refuses a model that learned from other recordings than the download it
-    is given. The ids say who is to be asked in step 2: keep this file private. Returns its path, for
+    is given. The ids say who is to be asked in step 2: keep this file private. series: the closed
+    model_tests.Series it was made for; quenya_tts.train refuses a mark without one. Returns its path, for
     prepare_corpus --gate.
     """
     path = os.path.abspath(os.path.join(output, GATE_FILE))
-    write_json(path, {"at": now.isoformat(), "accepted_minutes": round(accepted_seconds_total / 60, 1),
+    closed = {"series": series.name, "series_closed_at": series.record["closes_at"]} if series else {}
+    write_json(path, {**closed, "at": now.isoformat(), "accepted_minutes": round(accepted_seconds_total / 60, 1),
                       "recordings": sorted(speaker for _, speaker, *_ in downloaded),
                       "volunteer_ids": sorted({volunteer_of(folder) for folder, *_ in downloaded})})
     return path
@@ -1098,8 +1252,8 @@ def references(args):
     tts, phonemize = load_reader(model=None, device=args.device)  # the pretrained model only
     for line_id, text, _ in lines:
         if line_id in missing:
-            wave, sr = synthesize(tts, phonemize(text))
-            write_generated(paths[line_id], wave, sr)
+            samples, sr = synthesize(tts, phonemize(text))
+            write_generated(paths[line_id], samples, sr)
             print(f"{line_id}: {text}")
     return None
 
@@ -1107,12 +1261,19 @@ def references(args):
 def main():
     parser = argparse.ArgumentParser(description="Download accepted volunteer recordings, look at what has changed "
                                                  "on the site without downloading, or upload reference readings.")
-    parser.add_argument("--bucket", default=os.environ.get("STORAGE_BUCKET", "quenya-recordings"))
+    parser.add_argument("--bucket", default=os.environ.get("STORAGE_BUCKET", BUCKET))
     commands = parser.add_subparsers(dest="command", required=True)
     get = commands.add_parser("download", help="download the accepted recordings")
     get.add_argument("-o", "--output", required=True, help="download folder, kept between runs")
     get.add_argument("--for-training", action="store_true",
-                     help="refuse unless training is allowed now, and leave out recordings still in their waiting time")
+                     help="refuse unless training is allowed now, and leave out recordings still in their waiting time "
+                          "and everyone who did not say \"include me\". Needs --series")
+    get.add_argument("--series", metavar="NAME",
+                     help="with --for-training: the series of trainings that people were asked about "
+                          "(quenya_tts.model_tests ask). Refused before that question closed")
+    get.add_argument("--without-test", metavar="TEST",
+                     help="with --series: repeat the training of this model test, with the same recordings but without "
+                          "everyone who said no, took their yes back or let their own time run out")
     get.add_argument("--runs", help="folder of quenya_tts.gcore runs: delete kept checkpoints and released models "
                                     "that may hold the voice of someone who has left since")
     get.add_argument("--checkpoint-days", type=int, default=CHECKPOINT_DAYS,
@@ -1141,6 +1302,11 @@ def main():
     ref.add_argument("--script", default=SCRIPT_TSV)
     ref.add_argument("--device", default="cpu")
     args = parser.parse_args()
+    if args.command == "download":
+        if args.for_training and not args.series:
+            parser.error("--for-training needs --series: no training starts before people were asked \"include me\"")
+        if not args.for_training and (args.series or args.without_test):
+            parser.error("--series and --without-test go with --for-training")
 
     if args.command == "references":
         problem = references(args)
@@ -1151,22 +1317,29 @@ def main():
     now = datetime.datetime.now(datetime.timezone.utc)
     if args.command == "check":
         clean_up(bucket, args.output, args.runs, now, args.checkpoint_days, download=False, releases=args.release)
+        if not args.runs and not args.release:
+            print("No released model file was looked at: give --runs, or --release, for the folders that hold some.")
         print("Checked: no recording was fetched. Every line above that starts with !!! is something left to do.")
         return
+    series = gate = None
     if args.for_training:
+        from quenya_tts.model_tests import Refused
         try:
-            total = sum(accepted_seconds(bucket).values())
-            reason = training_gate(total, bucket.read_json("stats/milestones.json"), now)
-        except Exception:
-            # what the gate reads cannot be read: the erasures apply all the same, then the error is shown
+            series, total = allowed_series(bucket, args.series, args.without_test, now)
+        except Exception as err:
+            # the erasures apply even when training must wait, or when it cannot be read whether it must
             clean_up(bucket, args.output, args.runs, now, args.checkpoint_days)
+            if isinstance(err, Refused):
+                parser.exit(1, f"Training is not allowed yet: {err}.\n")
             raise
-        if reason:
-            # the erasures apply even when training must wait
-            clean_up(bucket, args.output, args.runs, now, args.checkpoint_days)
-            parser.exit(1, f"Training is not allowed yet: {reason}.\n")
-    downloaded = download(bucket, args.output, args.for_training, args.runs, now, args.checkpoint_days)
-    gate = write_gate(args.output, now, total, downloaded) if args.for_training else None
+    downloaded = download(bucket, args.output, args.for_training, args.runs, now, args.checkpoint_days, series)
+    if args.for_training:
+        problem = downloaded_group_problem(args.output, bool(args.without_test))
+        if problem:
+            # without the mark of the gate nothing can be trained on this download
+            parser.exit(1, f"No training is allowed on this download: {problem}. Delete the recordings in {args.output} "
+                           "if you do not need them.\n")
+        gate = write_gate(args.output, now, total, downloaded, series)
     for command in prepare_commands(downloaded, args.script, gate):
         print(command)
     print(f"{len(downloaded)} accepted recordings in {args.output} (credits: volunteers.tsv)")

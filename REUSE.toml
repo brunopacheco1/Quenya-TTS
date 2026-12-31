@@ -1,0 +1,33 @@
+# SPDX-FileCopyrightText: 2026 Bruno Pacheco (https://bruno.pacheco.lu)
+#
+# SPDX-License-Identifier: Apache-2.0
+
+# Who holds the rights to the files written for Quenya Voices, and their licence, for files that do not say it
+# themselves. This list is not complete: LICENSE is the licence of everything else here, and the toucan submodule and
+# MODEL_LICENSE.md have their own.
+version = 1
+
+[[annotations]]
+path = [
+    "quenya_tts/controls.py",
+    "quenya_tts/imitation.py",
+    "quenya_tts/imitation_toucan.py",
+    "quenya_tts/model_tests.py",
+    "quenya_tts/serve.py",
+    "requirements-serve.txt",
+    "tests/test_imitation.py",
+    "tests/test_model_tests.py",
+    "tests/test_serve.py",
+    # the same file as test/model-test-cases.json in quenya-voices
+    "tests/model-test-cases.json",
+]
+precedence = "aggregate"
+SPDX-FileCopyrightText = "2026 Bruno Pacheco (https://bruno.pacheco.lu)"
+SPDX-License-Identifier = "Apache-2.0"
+
+# The list itself is ours. The clips it will name are not in this repository: SLR83, CC BY-SA 4.0, Google, Inc.
+[[annotations]]
+path = ["quenya_tts/controls.json"]
+precedence = "aggregate"
+SPDX-FileCopyrightText = "2026 Bruno Pacheco (https://bruno.pacheco.lu)"
+SPDX-License-Identifier = "Apache-2.0"

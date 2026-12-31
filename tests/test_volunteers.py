@@ -52,6 +52,12 @@ class FakeClient:
     def head_object(self, Bucket, Key):
         return {"Metadata": self.objects[Key][1]}
 
+    def put_object(self, Bucket, Key, Body, ContentType, Metadata):
+        self.objects[Key] = (Body, Metadata)
+
+    def delete_object(self, Bucket, Key):
+        self.objects.pop(Key, None)
+
 
 KEY = bytes([9] * 32)
 
@@ -150,6 +156,11 @@ def consent(**extra):
 def recording_json(**extra):
     return {"id": RECORDING, "session": 1, "status": "accepted", "created_at": "2026-10-18T10:00:00Z",
             "review": {"s01_001": {"status": "good"}}, **extra}
+
+
+# a series of trainings that includes everyone, with all their recordings (tests/test_model_tests.py has the real ones)
+EVERYONE = types.SimpleNamespace(name="s1", record={"closes_at": "2026-11-30T00:00:00.000+00:00"},
+                                 problem=lambda volunteer: None, uses=lambda volunteer, recording: True)
 
 
 class LocalFolders(unittest.TestCase):
@@ -269,7 +280,7 @@ class DownloadTest(LocalFolders):
         result, printed = self.download(site)
         self.assertEqual(result, [])
         self.assertFalse(os.path.exists(os.path.join(self.out, VOLUNTEER)), "the folder holds what may be trained on")
-        self.assertIn(f"deleted {VOLUNTEER}/{RECORDING}: this download does not use it", printed)
+        self.assertIn("deleted the local copies of 1 recording of 1 volunteer: this download does not use them", printed)
         self.assertTrue(os.path.exists(os.path.join(notes, "listening")))
         self.assertEqual(self.tsv_rows(), [self.tsv_rows()[0]])  # only the header: nobody is listed
         # a recording still in its waiting time is not kept either
@@ -277,7 +288,7 @@ class DownloadTest(LocalFolders):
         path = f"recordings/{VOLUNTEER}/{RECORDING}/recording.json"
         waiting = accepted_site({path: (recording_json(reviewed_at="2026-11-25T00:00:00Z"), {})})
         self.assertEqual(len(self.download(waiting, now=now)[0]), 1)
-        self.assertEqual(self.download(waiting, for_training=True, now=now)[0], [])
+        self.assertEqual(self.download(waiting, for_training=True, now=now, series=EVERYONE)[0], [])
         self.assertFalse(os.path.exists(folder))
 
     def test_every_run_deletes_the_prepared_corpus_but_keeps_the_model_without_an_erasure(self):
@@ -345,7 +356,7 @@ class DownloadTest(LocalFolders):
             with self.subTest(reviewed_at=reviewed_at):
                 record = recording_json(reviewed_at=reviewed_at) if reviewed_at else recording_json()
                 site = accepted_site({path: (record, {})})
-                result, printed = self.download(site, for_training=True, now=now)
+                result, printed = self.download(site, for_training=True, now=now, series=EVERYONE)
                 self.assertEqual(len(result), 1 if kept else 0)
                 if reason:
                     self.assertIn(f"left out 1 recording: {reason}", printed)
@@ -354,7 +365,30 @@ class DownloadTest(LocalFolders):
         # the site's own waiting time wins over the default
         site = accepted_site({path: (recording_json(reviewed_at="2026-11-25T00:00:00Z"), {}),
                               "stats/rules.json": ({"recording_wait_days": 5}, {})})
-        self.assertEqual(len(self.download(site, for_training=True, now=now)[0]), 1)
+        self.assertEqual(len(self.download(site, for_training=True, now=now, series=EVERYONE)[0]), 1)
+
+    def test_no_training_without_a_series(self):
+        with self.assertRaises(ValueError):
+            volunteers.download(accepted_site(), self.out, for_training=True)
+        for options, said in ((["--for-training"], "--for-training needs --series"),
+                              (["--series", "s1"], "go with --for-training"),
+                              (["--without-test", "t1"], "go with --for-training")):
+            printed = io.StringIO()
+            with mock.patch.object(volunteers.Bucket, "from_environment", side_effect=AssertionError("not asked")), \
+                    mock.patch("sys.argv", ["volunteers", "download", "-o", self.out, *options]), \
+                    contextlib.redirect_stderr(printed), self.assertRaises(SystemExit) as stop:
+                volunteers.main()
+            self.assertEqual(stop.exception.code, 2)
+            self.assertIn(said, printed.getvalue())
+
+    def test_someone_whose_invitation_was_ended_is_left_out_of_every_download(self):
+        ended = {f"volunteers/{VOLUNTEER}/ended.json": ({"ended_at": "2026-11-20T00:00:00Z"}, {})}
+        result, printed = self.download(accepted_site(ended))
+        self.assertEqual(result, [])
+        self.assertIn("left out 1 volunteer: their invitation to the site was ended", printed)
+        self.assertNotIn(VOLUNTEER, printed)
+        # also one that is no JSON object: something is there
+        self.assertEqual(self.download(accepted_site({f"volunteers/{VOLUNTEER}/ended.json": (b"", {})}))[0], [])
 
     def test_deletes_kept_checkpoints_of_runs_older_than_an_erasure(self):
         runs = os.path.join(self.tmp.name, "runs")
@@ -383,9 +417,10 @@ class GateTest(LocalFolders):
         os.makedirs(self.out)
         downloaded = [(os.path.join(self.out, VOLUNTEER, "r2"), "v01234567_r2", {}, {}, []),
                       (os.path.join(self.out, VOLUNTEER, RECORDING), "v01234567_r1", {}, {}, [])]
-        path = volunteers.write_gate(self.out, now, 3630, downloaded)
+        path = volunteers.write_gate(self.out, now, 3630, downloaded, EVERYONE)
         with open(path, encoding="utf8") as f:
-            self.assertEqual(json.load(f), {"at": "2026-12-01T00:00:00+00:00", "accepted_minutes": 60.5,
+            self.assertEqual(json.load(f), {"series": "s1", "series_closed_at": "2026-11-30T00:00:00.000+00:00",
+                                            "at": "2026-12-01T00:00:00+00:00", "accepted_minutes": 60.5,
                                             "recordings": ["v01234567_r1", "v01234567_r2"],
                                             "volunteer_ids": [VOLUNTEER]})
         command = volunteers.prepare_commands(downloaded, "recording/script.tsv", path)[0]
@@ -509,6 +544,7 @@ class AfterADeletionTest(LocalFolders):
                              ({"consent": proof}, True),                       # an older record: a withdrawal
                              ({"reason": "inactive", "consent": proof}, False),
                              ({"reason": "ended", "consent": proof}, False),
+                             ({"reason": "unused", "consent": proof}, False),
                              ({"reason": "ended", "withdrawn_at": "2026-10-25T00:00:00Z", "consent": proof}, False),
                              ({"reason": "withdrawn", "withdrawn_at": "2026-10-25T00:00:00Z", "consent": proof}, True),
                              ({"reason": "withdrawn"}, False)]:                 # nothing of theirs was accepted
@@ -1344,7 +1380,7 @@ class DamagedRecordsTest(LocalFolders):
                 record = {"volunteer": VOLUNTEER, "erased_at": "2026-12-01T09:00:00Z", "reason": reason, "consent": self.PROOF}
                 self.assertEqual(volunteers.withdrawals([record]), {VOLUNTEER: at})
                 self.assertEqual(len(volunteers.withdrawal_notices([record], self.NOW)), 1)
-        for reason in ("ended", "inactive"):
+        for reason in ("ended", "inactive", "unused"):
             with self.subTest(reason=reason):
                 record = {"volunteer": VOLUNTEER, "erased_at": "2026-12-01T09:00:00Z", "reason": reason, "consent": self.PROOF}
                 self.assertEqual(volunteers.withdrawals([record]), {}, "the site says the deletion was its own")
@@ -1630,7 +1666,7 @@ class DamagedRecordsTest(LocalFolders):
                 self.make_prepared()
                 site = accepted_site({f"erasures/{VOLUNTEER}.json": (record, {}), **objects})
                 with mock.patch.object(volunteers.Bucket, "from_environment", return_value=site), \
-                        mock.patch("sys.argv", ["volunteers", "download", "-o", self.out, "--for-training"]), \
+                        mock.patch("sys.argv", ["volunteers", "download", "-o", self.out, "--for-training", "--series", "s1"]), \
                         contextlib.redirect_stdout(io.StringIO()), self.assertRaises(ValueError):
                     volunteers.main()
                 self.assertFalse(os.path.exists(os.path.join(self.out, VOLUNTEER)), "their copies are deleted all the same")

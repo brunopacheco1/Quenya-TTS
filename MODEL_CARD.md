@@ -18,11 +18,15 @@ any volunteer whose recordings were used:
    what the model really sounds like, must also stay below the threshold for each volunteer. Otherwise the model
    is not released.
 
+A third check, the imitation test, looks at what the model does with a sample of someone's voice. It must not imitate
+the volunteers clearly better than at least 20 people it never heard. If it does, or if the test cannot tell, the model
+is not released.
+
 A release also needs at least 5 volunteers, with no one making more than 50% of the speech. There is no exception to
-this. `voice.json` in the release records the voice, the highest similarity found by each check, how many sentences
-were read, how many volunteers were compared, the largest share of the speech, and the SHA-256 of the model file. It
-names no volunteer. These checks lower the risk that the model sounds like a volunteer; they do not prove that it
-cannot.
+this. `voice.json` in the release records the voice, the highest similarity found by each check, the totals of the
+imitation test, how many sentences were read, how many volunteers were compared, the largest share of the speech, and the SHA-256 of the model file. It
+names no volunteer. These checks lower the risk that the model sounds like a volunteer, or imitates one; they do not
+prove that it cannot.
 
 A model still learns from every voice it hears. Given a sample of someone's voice (`--speaker`), it can imitate
 that person, as the pretrained Toucan model already can. The licence forbids doing so without their consent.
@@ -36,12 +40,15 @@ that person, as the pretrained Toucan model already can. The licence forbids doi
   Step 2 is about one exact model file: everyone whose recordings trained it hears it read sentences they type, and
   then says yes or no. All must say yes. One no, or no answer within 30 days, and that model is not published. A yes
   never carries over to another model.
+- **Who is in a training.** Before each new series of trainings, everyone with accepted recordings is asked by e-mail.
+  Only the recordings of those who say "include me" are used.
 - **When a model is published.** The model and audio made with it are published together, and nothing made with
   it before. Before any volunteer listens, the model must pass two automatic tests: the comparison of voices above,
   and a test of whether it imitates the volunteers clearly better than people it never heard. After step 2, two
   more things are needed: a data protection review of the results, with a qualified opinion (the CNPD, Luxembourg's
   data protection authority, is consulted first if the risk is still judged high), and a new decision to publish.
-  The test of imitation and step 2 are still to be built. Until then no model is published.
+  The imitation test and step 2 are built, but not in use yet, and the limits of the imitation test are not confirmed.
+  Until then no model is published.
 - **When a volunteer takes their yes back**, a model that is not published yet is not published, and a published one
   is taken off the project's pages within one month. Audio already published with it stays.
 - **When a volunteer deletes their account**, their recordings are left out of every later training. A model that

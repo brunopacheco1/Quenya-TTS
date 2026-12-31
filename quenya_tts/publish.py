@@ -15,6 +15,11 @@ stay below the threshold for every volunteer. If it does not, the model file is 
 then the file is kept in the system's temporary folder (TMPDIR), never in the output folder. A similarity that is
 not a number, or no volunteer to compare with, is never a pass.
 
+The second automatic test is the imitation test (quenya_tts.imitation): the model must not imitate the volunteers
+clearly better than people it never heard. Only "pass" goes on: after "refuse" or "cannot tell" the model file is
+deleted. Its totals are written next to the output folder in every case, also when the model is refused
+(release/ gives release-test.json). A refused model stays refused: train a new one, and do not repeat the test.
+
 It also refuses:
 - a model whose training was a test (quenya_tts.train --no-release): it can never be published;
 - a model trained on anything but the public corpora (training.json, written by quenya_tts.train);
@@ -28,21 +33,27 @@ voice.json in the release records the results and the SHA-256 of the model file.
 model, so it holds only the fields listed here (VOICE_FIELDS): never an id, or the name of a recording. The full
 ids of the volunteers stay in training.json, which is private.
 
-A release is NOT a model that may be published. Volunteers agreed to training and testing only (step 1). Two
-things are still missing: the test of imitation, which is not built yet, and step 2, in which everyone whose
-recordings trained the model hears it and says yes to that exact file. The other conditions are listed in
+A release is NOT a model that may be published. Volunteers agreed to training and testing only (step 1). In step 2
+everyone whose recordings trained the model hears it and says yes to that exact file: quenya_tts.model_tests
+decides that, not this module. And while the limits of the imitation test are provisional
+(quenya_tts.imitation.STATUS), a model that passed it is for private use only. The other conditions are listed in
 README.md, under "What is published, and when". The model and audio made with it are published together, and
 nothing made with it before.
 
 Use the download the model was trained on (on the GPU machine, the run's own):
-    python -m quenya_tts.volunteers download -o ~/volunteers --for-training
+    python -m quenya_tts.volunteers download -o ~/volunteers --for-training --series <name>
     python -m quenya_tts.publish --precheck --voices ~/volunteers     # before training: could it be released?
     python -m quenya_tts.publish Models/ToucanTTS_Quenya/best.pt --voices ~/volunteers -o release/
+    python -m quenya_tts.publish --check release/     # did this exact file pass both automatic tests?
 
---precheck only looks at what is known before any training (the licence text, the size of the group), so that
-hours on a GPU are not spent on a model that cannot be released. It needs no other package than Python itself.
+--precheck only looks at what is known before any training (the licence text, the size of the group, the outsiders
+of the imitation test and whether there is enough speech for it), so that hours on a GPU are not spent on a model
+that cannot be released. It needs no other package than Python itself.
 With --no-release it looks at the download for a test instead (quenya_tts.train --no-release): such a model can never
 be published, so the download may hold one volunteer only, the maintainer.
+
+--check reads a finished release from the disk, prints everything that is missing, or too much in it, and ends with exit
+code 1 as long as anything is. Exit code 0 is not a yes to publishing: it says nothing about step 2.
 
 Then check a reading of the release, which must say "watermarked by Quenya-TTS":
     python -m quenya_tts.read "Elen síla lúmenn' omentielvo" --model release/quenya_tts.pt -o release/sample.wav
@@ -56,9 +67,13 @@ import glob
 import json
 import math
 import os
+import re
 import shutil
 import tempfile
+import time
 import wave
+
+from quenya_tts import imitation
 
 # SpeechBrain's verification threshold for its ECAPA speaker embeddings: above this cosine similarity two
 # recordings count as the same speaker. The released voice must stay below it for every volunteer.
@@ -69,6 +84,9 @@ CLIPS_PER_VOLUNTEER = 20
 REPO_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 RELEASE_FILES = ["MODEL_CARD.md", "MODEL_LICENSE.md"]
 MODEL_FILE = "quenya_tts.pt"
+# The start of the label that quenya_tts.watermark.write_generated puts into a WAV file. Copied here, because that module
+# needs numpy: a WAV without it may be a recording of a person.
+AI_LABEL = b"AI-generated speech made with Quenya-TTS"
 # The smallest group of a release, and the most of the speech one volunteer may have: what volunteers are promised,
 # without exception. The site's rules (rules.json in the download) count only where they are stricter.
 MINIMUM_VOLUNTEERS = 5
@@ -77,7 +95,7 @@ MAXIMUM_SHARE_PERCENT = 50.0
 # checking that it says nothing about any one volunteer.
 VOICE_FIELDS = ("voice", "volunteers_compared", "highest_similarity", "threshold", "model_audio_highest_similarity",
                 "model_audio_sentences", "volunteers", "largest_share_percent", "rules", "model_sha256",
-                "recordings_fetched_at", "training", "prepared_at")
+                "recordings_fetched_at", "training", "release_test", "prepared_at")
 # ... and what it takes from training.json, which itself is private
 TRAINING_FIELDS = ("corpora", "public")
 RUN_FIELDS = ("started_at", "downloaded_at", "corpora")
@@ -143,13 +161,25 @@ def release_rules(folder):
             saved = json.load(f) or {}
         if not isinstance(saved, dict):
             raise ValueError(f"{path} does not hold the site's rules")
+    return stricter_rules(saved, path)
 
+
+def number(value):
+    """A value read from JSON as a float, or None when it is not a finite number (true and "5" are not numbers)."""
+    try:
+        return imitation.finite([value], "a value")[0]
+    except imitation.CannotTell:
+        return None
+
+
+def stricter_rules(saved, source):
+    """The hard limits, or the values in saved where they are stricter. See release_rules. source: for the error."""
     def rule(name, hard_limit):
         value = saved.get(name)
         if value is None:
             return hard_limit
-        if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
-            raise ValueError(f"{name} in {path} is not a number")
+        if number(value) is None:
+            raise ValueError(f"{name} in {source} is not a number")
         return value
     return {"minimum_volunteers": max(MINIMUM_VOLUNTEERS, math.ceil(rule("minimum_volunteers", MINIMUM_VOLUNTEERS))),
             "maximum_share_percent": min(MAXIMUM_SHARE_PERCENT,
@@ -203,7 +233,7 @@ def recordings_problem(info, folder):
     trained = info.get("volunteer_recordings")
     if not trained:
         return ("its training.json does not say which volunteer recordings it was trained on; train it after "
-                "\"python -m quenya_tts.volunteers download --for-training\"")
+                "\"python -m quenya_tts.volunteers download --for-training --series <name>\"")
     rows = listed(folder)
     if rows is None:
         return f"{folder} has no volunteers.tsv: it is not a quenya_tts.volunteers download"
@@ -241,23 +271,53 @@ def voices_problem(info, clips):
     return None
 
 
-def speech_seconds(folder):
+def listed_clips(folder):
     """
-    {volunteer: seconds of speech} over their WAV files in a download folder. A folder kept between downloads can
-    still hold recordings that the last download left out (and so were not trained on): only those it listed in
-    volunteers.tsv count, so that they cannot make the group look larger than it is.
+    {volunteer: [WAV paths]}: all their clips in a download folder. A folder kept between downloads can still hold
+    recordings that the last download left out (and so were not trained on): only those it listed in volunteers.tsv
+    count.
     """
     rows = listed(folder)
     used = None if rows is None else {os.path.normpath(row["folder"]) for row in rows}
-    seconds = {}
+    clips = {}
     for volunteer in sorted(os.listdir(folder)):
         for recording in sorted(glob.glob(os.path.join(folder, volunteer, "*", ""))):
             recording = os.path.normpath(os.path.relpath(recording, folder))
             if used is not None and recording not in used:
                 continue
-            for path in glob.glob(os.path.join(folder, recording, "*.wav")):
-                seconds[volunteer] = seconds.get(volunteer, 0.0) + wav_seconds(path)
-    return seconds
+            for path in sorted(glob.glob(os.path.join(folder, recording, "*.wav"))):
+                clips.setdefault(volunteer, []).append(path)
+    return clips
+
+
+def speech_seconds(folder):
+    """
+    {volunteer: seconds of speech} over their WAV files in a download folder. Only listed_clips count, so that
+    recordings the last download left out cannot make the group look larger than it is.
+    """
+    return {volunteer: sum(wav_seconds(path) for path in paths) for volunteer, paths in listed_clips(folder).items()}
+
+
+def imitation_problem(folder, volunteers):
+    """
+    Why the imitation test could not be done for a model of these volunteers of a download, or None: what is known
+    before any training. Without that test no model is released.
+    """
+    problem = imitation.controls_file_problem()
+    if problem:
+        return f"the imitation test cannot be done: {problem}"
+    clips = listed_clips(folder)
+    # named as quenya_tts.imitation_toucan.clips names them: the test will choose the same clips
+    problem = imitation.speech_problem("volunteers", {
+        volunteer: {os.path.relpath(path, folder).replace(os.sep, "/"): wav_seconds(path)
+                    for path in clips.get(volunteer, [])} for volunteer in volunteers})
+    if problem:
+        limits = imitation.LIMITS
+        needed = limits["samples"] * limits["sample_seconds"] + limits["voiceprint_seconds"]
+        return (f"the imitation test cannot be done: {problem}. Each volunteer needs a little more than {needed:.0f} "
+                f"seconds of speech, in clips of {limits['clip_seconds_min']} to {limits['clip_seconds_max']:.0f} "
+                "seconds")
+    return None
 
 
 def trained_seconds(info, seconds):
@@ -292,14 +352,19 @@ def group_problem(seconds, rules):
     With few voices, or one voice that makes most of the speech, a model is more likely to sound like a
     volunteer. There is no exception, whatever the volunteers agree to.
     """
-    if len(seconds) < rules["minimum_volunteers"]:
-        return (f"only {len(seconds)} volunteers are in the model, and a release needs at least "
-                f"{rules['minimum_volunteers']}")
-    share = largest_share(seconds)
+    return next(iter(size_problems(len(seconds), largest_share(seconds), rules)), None)
+
+
+def size_problems(volunteers, share, rules):
+    """What is wrong with a group of this size, as a list of texts. share: the largest one, in percent."""
+    problems = []
+    if not volunteers >= rules["minimum_volunteers"]:
+        problems.append(f"only {volunteers} volunteers are in the model, and a release needs at least "
+                        f"{rules['minimum_volunteers']}")
     if not share <= rules["maximum_share_percent"]:  # so that a share that is not a number is refused too
-        return (f"one volunteer has {share:.0f}% of the speech, and a release allows at most "
-                f"{rules['maximum_share_percent']:.0f}%")
-    return None
+        problems.append(f"one volunteer has {share:.0f}% of the speech, and a release allows at most "
+                        f"{rules['maximum_share_percent']:.0f}%")
+    return problems
 
 
 def credit_names(folder):
@@ -453,11 +518,204 @@ def put_model(tested, output, sha256):
             os.remove(arriving)
 
 
+def imitation_test(model_path, sha256, volunteers, expected_ids, voices, folder, controls_folder, device="cpu"):
+    """
+    Does the imitation test with a model file, and returns its result: the block "release_test" of voice.json.
+
+    sha256        of the model file
+    volunteers    {id: [WAV paths in folder]}, all the clips of everyone the model heard
+    expected_ids  everyone the model heard (trained_seconds)
+    voices        the artificial voices, without the released one
+    folder        the download; controls_folder: where the outsiders' clips are, or are fetched to
+
+    Whatever goes wrong, there is a result, and it is not a pass. It names nobody.
+    """
+    try:
+        from quenya_tts import imitation_toucan
+        people = {volunteer: imitation_toucan.clips(paths, folder) for volunteer, paths in volunteers.items()}
+        controls = {speaker: imitation_toucan.clips(paths, controls_folder) for speaker, paths in
+                    imitation_toucan.fetch_controls(imitation.read_controls(), controls_folder).items()}
+        # run_test cannot know that a volunteer is missing
+        problem = imitation.people_problem(*({person: {name: clip.seconds for name, clip in clips.items()}
+                                              for person, clips in group.items()} for group in (people, controls)),
+                                           expected_ids=expected_ids)
+        if problem:
+            raise imitation.CannotTell(problem)
+        speaker = imitation_toucan.load_models(model_path, device)
+        embedders = {"ecapa": imitation_toucan.load_ecapa(device), "wavlm": imitation_toucan.load_wavlm(device)}
+        result = imitation.run_test(people, controls, [voice.tolist() for voice in voices], speaker.speak, embedders,
+                                    time.monotonic, imitation.BUDGET_SECONDS)
+    except imitation.CannotTell as err:
+        result = imitation.nothing_judged(str(err))
+    except (Exception, SystemExit) as err:  # toucan_file ends the program when a file is not the expected one
+        result = imitation.nothing_judged(imitation.error_reason(err))
+    return imitation.report(model_sha256=sha256, **result)
+
+
+def write_json(path, value):
+    with open(path, "w", encoding="utf8") as f:
+        json.dump(value, f, indent=2)
+
+
+def read_voice(folder):
+    """The voice.json of a release folder. Raises OSError or ValueError when it cannot be read."""
+    with open(os.path.join(folder, "voice.json"), encoding="utf8") as f:
+        try:
+            voice = json.load(f)
+        except RecursionError:
+            raise ValueError("voice.json is nested too deeply") from None
+    if not isinstance(voice, dict):
+        raise ValueError("voice.json holds no results")
+    return voice
+
+
+def comparison_problems(voice):
+    """What keeps a voice.json from showing that the comparison of voices was passed: a list of texts."""
+    problems = []
+    threshold = number(voice.get("threshold"))
+    if threshold is None or not threshold <= SAME_SPEAKER_THRESHOLD:
+        problems.append(f"its voices were not compared with a threshold of at most {SAME_SPEAKER_THRESHOLD}")
+        threshold = SAME_SPEAKER_THRESHOLD
+    for name, what in (("highest_similarity", "its artificial voice"),
+                       ("model_audio_highest_similarity", "the model's own audio")):
+        similarity = number(voice.get(name))
+        if similarity is None or not -1.001 <= similarity <= 1.001:
+            problems.append(f"it is not known how similar {what} is to the volunteers")
+        elif not similarity < threshold:
+            problems.append(f"{what} sounds like one of the volunteers (similarity {similarity:.3f}, needed below "
+                            f"{threshold})")
+    compared, volunteers = voice.get("volunteers_compared"), voice.get("volunteers")
+    if type(compared) is not int or type(volunteers) is not int or compared < volunteers:
+        problems.append("it does not show that its voices were compared with every volunteer in the model")
+    if voice.get("model_audio_sentences") != len(TEST_SENTENCES):
+        problems.append(f"its own audio was not compared over all {len(TEST_SENTENCES)} test sentences")
+    return problems
+
+
+def group_problems(voice):
+    """What keeps a voice.json from showing that the group was large enough, and no share too large: a list of texts."""
+    volunteers, share = voice.get("volunteers"), number(voice.get("largest_share_percent"))
+    # not isinstance: true is an int in Python
+    if type(volunteers) is not int or volunteers < 1 or share is None or not 0 < share <= 100:
+        return ["it does not say how many volunteers are in the model, or how large the largest share is"]
+    problems, rules = [], voice.get("rules")
+    if not isinstance(rules, dict) or any(number(rules.get(name)) is None
+                                          for name in ("minimum_volunteers", "maximum_share_percent")):
+        problems.append("it does not say which rules for the group it was prepared with")
+        rules = {}
+    if share < 100 / volunteers - 0.051:  # the share is rounded to one decimal
+        problems.append("its largest share is smaller than an equal share, which cannot be")
+    return problems + size_problems(volunteers, share, stricter_rules(rules, "voice.json"))
+
+
+def automatic_tests_problems(folder):
+    """
+    Everything that keeps the release in folder from having passed both automatic tests, as a list of texts that name
+    nobody. Read from the disk: voice.json and the model file as they are now. It looks at the comparison of voices,
+    the imitation test (and whether its limits are confirmed), the size of the group with its largest share, and
+    whether all of that is about this exact model file.
+    """
+    from quenya_tts.toucan import file_sha256
+    try:
+        voice = read_voice(folder)
+        model_sha256 = file_sha256(os.path.join(folder, MODEL_FILE))
+    except (OSError, ValueError):
+        return ["its voice.json or its model file is missing or cannot be read"]
+    problems = []
+    if voice.get("model_sha256") != model_sha256:
+        problems.append("its voice.json is about another model file")
+    return (problems + comparison_problems(voice) + group_problems(voice)
+            + imitation.release_test_problems(voice, model_sha256))
+
+
+def automatic_tests_problem(folder):
+    """
+    Why nobody may listen to the release in folder yet, or None: automatic_tests_problems in one text. None means
+    only that both automatic tests are passed. It is not a yes to publishing: that is step 2 (quenya_tts.model_tests).
+    """
+    return "; ".join(automatic_tests_problems(folder)) or None
+
+
+def is_sample(path):
+    """Whether this is a WAV file with the label of audio that quenya_tts made."""
+    if not path.lower().endswith(".wav") or not os.path.isfile(path):
+        return False
+    with open(path, "rb") as f:
+        return AI_LABEL in f.read()
+
+
+def extra_problem(folder):
+    """
+    What the folder holds that does not belong to a release, or None: a release goes out whole, and a checkpoint or a
+    recording in it would go out too. Labelled WAV files (is_sample) may be in it.
+    """
+    try:
+        extra = [name for name in sorted(os.listdir(folder))
+                 if name not in (MODEL_FILE, "voice.json", "CREDITS.txt", *RELEASE_FILES)
+                 and not is_sample(os.path.join(folder, name))]
+    except OSError:
+        return "its folder cannot be read"
+    if not extra:
+        return None
+    # a volunteer's id can be in the name of a folder or a recording
+    names = ", ".join(re.sub(r"[0-9a-f]{8,}", "...", name) for name in extra)
+    return (f"there is more in its folder than a release holds, and a release goes out whole: move this away: {names}. "
+            "(Only samples made with quenya_tts.read, as WAV files with its label, may stay)")
+
+
+def check_problems(folder):
+    """
+    Everything this module can see that is missing, or too much, before the release in folder may be published: a list of
+    texts.
+    """
+    problems = automatic_tests_problems(folder)
+    extra = extra_problem(folder)
+    if extra:
+        problems.append(extra)
+    for name in [*RELEASE_FILES, "CREDITS.txt"]:
+        if not os.path.isfile(os.path.join(folder, name)):
+            problems.append(f"{name} is missing")
+    try:
+        licence = licence_problem(os.path.join(folder, "MODEL_LICENSE.md"))
+        if licence:
+            problems.append(licence)
+    except FileNotFoundError:
+        pass  # said above
+    except (OSError, ValueError):
+        problems.append("its MODEL_LICENSE.md cannot be read")
+    try:
+        trained = release_problem(read_voice(folder)["training"])
+        if trained:
+            problems.append(trained)
+    except (OSError, ValueError, LookupError, AttributeError, TypeError):
+        problems.append("it does not say what the model was trained on")
+    return problems
+
+
+STEP_2 = (
+    "Step 2 is not checked here: every volunteer whose recordings trained this model must hear this exact file and say "
+    "yes to it. \"python -m quenya_tts.model_tests may-publish\" decides that. The other conditions are in README.md, "
+    "under \"What is published, and when\".")
 NOT_PUBLISHABLE = (
-    "This model is NOT publishable yet: publish neither the model file nor audio made with it. Still missing are the "
-    "test of imitation, which is not built yet, and step 2, in which every volunteer whose recordings trained it "
-    "hears this exact file and says yes. The other conditions are in README.md, under \"What is published, and "
-    "when\".")
+    f"This model is NOT publishable yet: publish neither the model file nor audio made with it. {STEP_2}")
+
+
+def print_problems(problems):
+    for problem in problems:
+        print(f"!!! {problem[0].upper()}{problem[1:]}.")
+
+
+def check(folder):
+    """Prints everything that is missing in a release (--check). Returns whether nothing is."""
+    problems = check_problems(folder)
+    print_problems(problems)
+    if problems:
+        print(f"The release in {folder} must not be published: see the lines that start with !!!.")
+    else:
+        print(f"The release in {folder} passed both automatic tests, and nothing is missing in it. This is not a yes "
+              "to publishing.")
+    print(STEP_2)
+    return not problems
 
 
 def main():
@@ -468,15 +726,28 @@ def main():
     parser.add_argument("--no-release", action="store_true",
                         help="with --precheck: check the download for a test that is never released "
                              "(quenya_tts.train --no-release), which may hold one volunteer only")
-    parser.add_argument("--voices", required=True,
+    parser.add_argument("--check", metavar="RELEASE",
+                        help="only check a finished release folder: print everything that is missing, with exit code 1 "
+                             "as long as anything is. It cannot see step 2, so it never says that a model may be "
+                             "published")
+    parser.add_argument("--voices",
                         help="the quenya_tts.volunteers download folder the model was trained on: the voices the "
                              "released voice must not resemble")
     parser.add_argument("-o", "--output", default="release")
     parser.add_argument("--threshold", type=float, default=SAME_SPEAKER_THRESHOLD,
                         help="the similarity to every volunteer must be below this; it can only be made stricter "
                              f"(at most {SAME_SPEAKER_THRESHOLD})")
+    parser.add_argument("--controls", metavar="FOLDER",
+                        help="where the outsiders' recordings of the imitation test are, or are fetched to (default: a "
+                             "temporary folder, deleted at the end). Never a folder that is copied from the machine")
     parser.add_argument("--device", default="cpu")
     args = parser.parse_args()
+    if args.check is not None:
+        if args.checkpoint or args.precheck or args.no_release:
+            parser.error("--check goes with a release folder only")
+        parser.exit(0 if check(args.check) else 1)
+    if not args.voices:
+        parser.error("--voices is needed: the download folder the model was trained on")
     if not args.threshold <= SAME_SPEAKER_THRESHOLD:
         parser.error(f"--threshold can only be made stricter: at most {SAME_SPEAKER_THRESHOLD}")
 
@@ -495,12 +766,13 @@ def main():
         seconds = speech_seconds(args.voices)
         try:
             problem = (licence_problem() or (None if seconds else "there are no volunteer recordings")
-                       or group_problem(seconds, release_rules(args.voices)))
+                       or group_problem(seconds, release_rules(args.voices))
+                       or imitation_problem(args.voices, seconds))
         except ValueError as err:
             problem = str(err)
         if problem:
             parser.exit(1, f"A model trained on {args.voices} could not be released: {problem}.\n")
-        print(f"A model trained on {args.voices} could be released, if its voice passes the checks: "
+        print(f"A model trained on {args.voices} could be released, if it passes both automatic tests: "
               f"{len(seconds)} volunteers, the largest share {largest_share(seconds):.0f}%. Publishing it needs more: "
               "see README.md, under \"What is published, and when\".")
         return
@@ -521,22 +793,29 @@ def main():
                        f"{args.voices}.\n")
     try:
         rules = release_rules(args.voices)
-        problem = group_problem(seconds, rules) or voices_problem(info, clips)
+        problem = (group_problem(seconds, rules) or voices_problem(info, clips)
+                   or imitation_problem(args.voices, seconds))
     except ValueError as err:
         problem = str(err)
     if problem:
         parser.exit(1, f"Not releasing {args.checkpoint}: {problem}.\n")
     checkpoint_path = os.path.abspath(args.checkpoint)
     output = os.path.abspath(args.output)
+    # next to the release and not in it: it is there also when the model is refused, to be copied home
+    test_result = f"{output}-test.json"
 
+    from quenya_tts.imitation_toucan import place_ecapa
     from quenya_tts.toucan import file_sha256, setup_toucan
     setup_toucan()
     import torch
     from speechbrain.pretrained import EncoderClassifier
-    from Utility.storage_config import MODEL_DIR
 
-    encoder = EncoderClassifier.from_hparams(source="speechbrain/spkrec-ecapa-voxceleb", run_opts={"device": args.device},
-                                             savedir=os.path.join(MODEL_DIR, "Embedding", "speechbrain_speaker_embedding_ecapa"))
+    try:
+        encoder_folder = place_ecapa()  # the pinned files, before anything loads this encoder
+    except ValueError as err:
+        parser.exit(1, f"Not releasing: {err}.\n")
+    encoder = EncoderClassifier.from_hparams(source=imitation.ENCODERS["ecapa"]["repository"],
+                                             run_opts={"device": args.device}, savedir=encoder_folder)
     volunteers = [speaker_embedding(paths, encoder, args.device) for paths in clips.values()]
     candidates = artificial_voices(CANDIDATES, args.device)
     try:
@@ -545,7 +824,7 @@ def main():
         parser.exit(1, f"Not releasing: {err}.\n")
 
     checkpoint = torch.load(checkpoint_path, map_location="cpu")
-    # Kept in the temporary folder until it passes the test of its own voice (or deleted there, also after a crash or
+    # Kept in the temporary folder until it passes both automatic tests (or deleted there, also after a crash or
     # Ctrl-C). The output folder of a training machine is copied home whatever happens, so an untested model must
     # never be in it, and an earlier release in the same folder stays whole.
     with tempfile.TemporaryDirectory(prefix="quenya-release-") as work:
@@ -556,14 +835,28 @@ def main():
         sha256 = file_sha256(untested)
         model_highest, problem = model_voice_problem(model_voice(untested, encoder, args.device), volunteers,
                                                      args.threshold)
+        os.makedirs(os.path.dirname(test_result), exist_ok=True)
         if problem:
+            write_json(test_result, imitation.report(model_sha256=sha256, **imitation.nothing_judged(
+                "not done: the model did not pass the comparison of voices before it")))
             parser.exit(1, f"Not releasing: {problem}. The model file was deleted.\n")
+        listed_paths = listed_clips(args.voices)
+        block = imitation_test(untested, sha256, {volunteer: listed_paths[volunteer] for volunteer in seconds}, seconds,
+                               [voice for i, voice in enumerate(candidates) if i != index], args.voices,
+                               args.controls or os.path.join(work, "controls"), args.device)
+        write_json(test_result, block)
+        if block["verdict"] != "pass":
+            why = f" ({block['reason']})" if block.get("reason") else ""
+            final = (" A refused model stays refused: do not repeat the test with the same model."
+                     if block["verdict"] == "refuse" else "")
+            parser.exit(1, f"Not releasing: the result of the imitation test is \"{block['verdict']}\"{why}. The model "
+                           f"file was deleted. The totals of the test are in {test_result}.{final}\n")
         record = voice_record(
             info, voice=f"Toucan embedding GAN, voice {index}", volunteers_compared=len(volunteers),
-            highest_similarity=round(highest, 3), threshold=args.threshold,
-            model_audio_highest_similarity=round(model_highest, 3), model_audio_sentences=len(TEST_SENTENCES),
+            highest_similarity=round(highest, 6), threshold=args.threshold,
+            model_audio_highest_similarity=round(model_highest, 6), model_audio_sentences=len(TEST_SENTENCES),
             volunteers=len(seconds), largest_share_percent=round(largest_share(seconds), 1), rules=rules,
-            model_sha256=sha256,
+            model_sha256=sha256, release_test=block,
             # who has left since then is not known here: look again before publishing
             recordings_fetched_at=fetched_at(args.voices),
             prepared_at=datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"))
@@ -578,19 +871,19 @@ def main():
         with open(os.path.join(output, "CREDITS.txt"), "w", encoding="utf8") as f:
             f.write(f"Voices: the volunteers of Quenya Voices{', among them' if names else ''}\n")
             f.writelines(f"- {name}\n" for name in names)
-        with open(os.path.join(output, "voice.json"), "w", encoding="utf8") as f:
-            json.dump(record, f, indent=2)
+        write_json(os.path.join(output, "voice.json"), record)
         try:
             put_model(untested, output, sha256)
         except ValueError as err:
             parser.exit(1, f"Not releasing: {err}.\n")
     print(f"Release prepared in {output}: artificial voice {index}, at most {highest:.2f} similar to any of "
           f"{len(volunteers)} volunteers; the model's own audio at most {model_highest:.2f} "
-          f"(threshold {args.threshold}).")
+          f"(threshold {args.threshold}). The result of the imitation test is \"{block['verdict']}\".")
     print("All of this is as the recordings were fetched. Right before you publish anything, run "
           "\"python -m quenya_tts.volunteers check --runs <your runs folder>\" (or --release <the folder of this "
           "release>, if you keep it elsewhere) and read its lines that start with !!!: a volunteer may have left "
           "since. It fetches no recording, and deletes a model file whose volunteer has withdrawn.")
+    print_problems(check_problems(output))  # read again from the disk
     print(NOT_PUBLISHABLE)
 
 

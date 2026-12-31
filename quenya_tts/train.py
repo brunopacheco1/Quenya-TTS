@@ -11,9 +11,11 @@ quenya_tts.publish refuses to release a model trained on anything but the public
 show its Finnish example sentence, since it has no Quenya one.
 
 The volunteers' corpus is only trained on after a gated download: quenya_tts.volunteers download --for-training
-leaves its mark (training-allowed.json) in the corpus, and the training refuses to start without a mark of the last
-24 hours: the site's Privacy Notice tells volunteers that a training fetches its recordings at most one day before
-it starts. It also refuses --wandb with that corpus: training logs of volunteers' voices must not go to an outside
+--series <name> leaves its mark (training-allowed.json) in the corpus, and the training refuses to start without a mark
+of the last 24 hours: the site's Privacy Notice tells volunteers that a training fetches its recordings at most one day
+before it starts. The mark must also name the series of trainings that people were asked about ("include me"), and that
+question must have closed before the download. This holds for every training on volunteers' recordings, a test with
+--no-release included. It also refuses --wandb with that corpus: training logs of volunteers' voices must not go to an outside
 service.
 
 training.json in the model folder says what the model learned from: the corpora, the volunteers' recordings, their
@@ -24,7 +26,9 @@ again from the pretrained model: start a model you mean to release in a folder o
 from an earlier checkpoint (--resume_checkpoint) takes over that checkpoint's training.json and refuses without
 one: quenya_tts.publish must see everything the weights heard. For the same reason a training refuses a model
 folder whose own training.json cannot be read or does not say which volunteer recordings were used, and one that
-holds checkpoints without a training.json (folder_problem).
+holds checkpoints without a training.json (folder_problem). And whoever is left out of a download must not come back
+through an earlier model: a training refuses a checkpoint or a folder that heard recordings which the download it is
+given does not hold (heard_more_problem). A training that is repeated without someone starts from the pretrained model.
 
 --no-release is for a test with the maintainer's own voice only: training.json then says that the model is never to
 be published (NEVER_PUBLISH), and quenya_tts.publish refuses it. The mark stays: a folder or a checkpoint that has it
@@ -52,7 +56,7 @@ GATE_HOURS = 24  # how long the mark of a gated download stays valid (the site's
 
 
 def write_training_info(save_dir, corpora, public, recordings=None, seconds=None, base=None, downloaded_at=None,
-                        volunteer_ids=None, no_release=False):
+                        volunteer_ids=None, no_release=False, series=None):
     """
     Records in the model folder what the model was trained on, over all its runs: the corpora, and, for the
     volunteers' corpus, which recordings (their speaker names, from the mark of the gated download) and how many
@@ -60,8 +64,9 @@ def write_training_info(save_dir, corpora, public, recordings=None, seconds=None
     download it is given and counts the group from them. base: the training.json of the checkpoint this training
     starts from (base_info), whose runs, corpora and recordings this model has heard as well. volunteer_ids: the
     full ids of the volunteers behind the recordings, who are the ones to ask before the model is published.
-    no_release: marks the model as never publishable; nothing here ever takes that mark away. Keep this file with
-    the model, and private.
+    no_release: marks the model as never publishable; nothing here ever takes that mark away. series: the series of
+    trainings this run belongs to, which quenya_tts.model_tests asks for before it opens a test. Keep this file with the
+    model, and private.
     """
     path = os.path.join(save_dir, "training.json")
     info = {"corpora": [], "public": True, "runs": []}
@@ -86,6 +91,8 @@ def write_training_info(save_dir, corpora, public, recordings=None, seconds=None
     # this run, so quenya_tts.volunteers counts from here when it decides whether a model holds a deleted voice.
     if downloaded_at:
         run["downloaded_at"] = downloaded_at
+    if series:
+        run["series"] = series
     info["runs"].append(run)
     if recordings is not None:
         info["volunteer_recordings"] = sorted(set(info.get("volunteer_recordings", [])) | set(recordings))
@@ -174,6 +181,11 @@ def read_gate(corpora):
 def gate_time(corpora):
     """When the gated download behind the Volunteers corpus was made (the "at" of its mark), or None."""
     return read_gate(corpora).get("at")
+
+
+def gate_series(corpora):
+    """The series of trainings the gated download behind the Volunteers corpus was made for, or None."""
+    return read_gate(corpora).get("series")
 
 
 def volunteer_seconds(transcripts):
@@ -269,6 +281,21 @@ def no_release_problem(volunteers):
             "published later")
 
 
+def heard_more_problem(recordings, infos):
+    """
+    Why a training on these recordings may not go on from a model that heard others, or None. infos: the training.json
+    of the checkpoint and of the model folder, or None. Those it heard and that are not in the download any more are
+    of people who are not included now (they said no, did not answer, or left), and the new model would hold them.
+    """
+    heard = {speaker for info in infos if info for speaker in info.get("volunteer_recordings") or []}
+    left_out = heard - set(recordings or ())
+    if not left_out:
+        return None
+    return (f"the checkpoint or the model folder it goes on from heard {len(left_out)} recordings that are not in this "
+            "download: the new model would hold the voices of people who are not included. Start from the pretrained "
+            "model, in a new folder (--model_dir)")
+
+
 def heard_before(save_dir, base=None):
     """
     The corpora the new model counts as having heard before this training: those of the checkpoint it starts from
@@ -290,8 +317,8 @@ def check_corpora(corpora, wandb=False, now=None):
         return None
     if wandb:
         return "--wandb would send training logs of volunteers' voices to an outside service; train without it"
-    again = ("run \"python -m quenya_tts.volunteers download --for-training\" first, then the prepare_corpus commands "
-             "it prints")
+    again = ("run \"python -m quenya_tts.volunteers download --for-training --series <name>\" first, then the "
+             "prepare_corpus commands it prints")
     try:
         at = datetime.datetime.fromisoformat(gate_time(corpora).replace("Z", "+00:00"))
     except (ValueError, AttributeError):
@@ -302,6 +329,15 @@ def check_corpora(corpora, wandb=False, now=None):
     now = now or datetime.datetime.now(datetime.timezone.utc)
     if now - at > datetime.timedelta(hours=GATE_HOURS):
         return f"the mark of the gated download in the {VOLUNTEERS} corpus is older than {GATE_HOURS} hours: {again}"
+    gate = read_gate(corpora)
+    try:
+        closed = datetime.datetime.fromisoformat(gate["series_closed_at"].replace("Z", "+00:00"))
+        included = bool(gate["series"]) and isinstance(gate["series"], str) and closed <= at
+    except (KeyError, ValueError, AttributeError, TypeError):
+        included = False
+    if not included:
+        return (f"the mark of the gated download in the {VOLUNTEERS} corpus names no series of trainings whose question "
+                f"\"include me\" had closed before it: {again}")
     return None
 
 
@@ -348,6 +384,7 @@ def main():
     recordings = gate_recordings(corpora)
     volunteer_ids = gate_volunteers(corpora)
     downloaded_at = gate_time(corpora)
+    series = gate_series(corpora)
     base = None
     if resume_checkpoint:
         base, refused = base_info(resume_checkpoint)
@@ -363,6 +400,9 @@ def main():
         refused = no_release_problem(voices_heard([read_gate(corpora), base, earlier], clips))
         if refused:
             parser.exit(1, f"Training refused: {refused}.\n")
+    refused = heard_more_problem(recordings, [base, earlier])
+    if refused:
+        parser.exit(1, f"Training refused: {refused}.\n")
     phonemize = QuenyaPhonemizer()
     transcripts = {name: read_phonemized(name, phonemize) for name in corpora}  # before changing directory
     seconds = volunteer_seconds(transcripts[VOLUNTEERS]) if VOLUNTEERS in corpora else None
@@ -380,7 +420,7 @@ def main():
     device = torch.device("cuda")
     os.makedirs(save_dir, exist_ok=True)
     write_training_info(save_dir, corpora, public, recordings, seconds, base, downloaded_at, volunteer_ids,
-                        args.no_release)
+                        args.no_release, series)
 
     datasets = [prepare_tts_corpus(transcript_dict=transcripts[name],
                                    corpus_dir=os.path.join(PREPROCESSING_DIR, "Quenya_" + name),

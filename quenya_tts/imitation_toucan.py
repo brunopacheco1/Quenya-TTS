@@ -14,10 +14,16 @@ loaded.
     controls = {person: imitation_toucan.clips(paths, "/encrypted/disk/controls") for person, paths in controls.items()}
     result = imitation.run_test(volunteers, controls, voices, speaker.speak, embedders, time.monotonic, 3600)
 
+quenya_tts.publish does this, after every training that is meant for a release. The encoders and the controls can be
+fetched before the training, so that a server that does not answer costs no hours on a GPU:
+
+    python -m quenya_tts.imitation_toucan /encrypted/disk/controls
+
 No audio the models make and no voiceprint is written to disk. The controls' clips stay in the folder they are
 fetched to: use one that goes away with the machine.
 """
 
+import argparse
 import hashlib
 import io
 import os
@@ -26,7 +32,7 @@ import time
 import urllib.request
 import zipfile
 
-from quenya_tts.imitation import ENCODERS, MODELS, CannotTell, Clip, controls_problem
+from quenya_tts.imitation import ENCODERS, MODELS, CannotTell, Clip, controls_problem, read_controls
 from quenya_tts.toucan import MODEL_DIR, file_sha256, setup_toucan
 
 ENCODER_RATE = 16000
@@ -289,3 +295,21 @@ def fetch_controls(manifest, folder, open_archive=RemoteFile):
         except Exception as err:  # a network, an archive or a disk can fail in many ways, and none is a pass
             raise CannotTell(f"{archive} of the controls could not be read ({type(err).__name__})") from err
     return paths
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Fetch what the imitation test needs, before a training.")
+    parser.add_argument("folder", help="where the controls' clips go: on an encrypted disk that goes away with the "
+                                       "machine, and never in a folder whose content is copied from it")
+    args = parser.parse_args()
+    try:
+        controls = fetch_controls(read_controls(), args.folder)
+        place_ecapa()
+        place_encoder("wavlm", WAVLM_DIR)
+    except (CannotTell, OSError) as err:
+        parser.exit(1, f"The imitation test could not be done after this training: {err}.\n")
+    print(f"Ready for the imitation test: the recordings of {len(controls)} outsiders and both speaker encoders.")
+
+
+if __name__ == "__main__":
+    main()

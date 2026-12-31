@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Runs one training on a fresh GPU machine: installs Quenya-TTS, fetches the accepted volunteer recordings from the site's storage,
-# trains, and writes the release (artificial voice, watermarked samples) to $RUN/out. quenya_tts.gcore sends it
+# trains, tests the model, and writes the release (artificial voice, watermarked samples) to $RUN/out. quenya_tts.gcore sends it
 # over SSH, after exports for the variables below; the storage keys therefore never touch the machine's disk.
 #
 # Everything the run writes (the code, the environments, the recordings, the corpus, the checkpoints, out/) goes to
@@ -12,7 +12,8 @@
 # has two phases, each its own SSH session, and only the first is given them:
 #   PHASE=fetch   the encrypted disk; the code, cloned at an exact commit; a small environment with only the
 #                 pinned, hash-checked packages of requirements-fetch.txt; the download of the recordings; and a
-#                 check that a model trained on them could be released at all, before hours are spent on it.
+#                 check that a model trained on them could be released at all, before hours are spent on it. The
+#                 run stops here also while quenya_tts/controls.json has no outsiders for the imitation test.
 #   PHASE=train   the large requirements, which are not pinned, the corpus, the training and the release. This
 #                 session never gets the keys, and the one that had them has ended: no process on the machine
 #                 holds them any more, whatever the software installed here does. It also cannot become root:
@@ -30,6 +31,10 @@
 #   NO_RELEASE      1 trains for a test with the maintainer's own voice and makes no release: the model is marked as
 #                 never publishable (train --no-release), so the licence is not checked, and nothing reads with it.
 #                 It is refused when the download holds more than one volunteer
+#   SERIES          the series of trainings people were asked about ("include me"). The download refuses before that
+#                 question has closed, and takes only the recordings of those who said yes to it
+#   WITHOUT_TEST    empty, or the model test whose training this run repeats: the same recordings, without everyone who
+#                 said no in that test, took a yes back, is gone, or let their own time run out
 #   STORAGE_ENDPOINT, STORAGE_REGION, STORAGE_ACCESS_KEY_ID, STORAGE_SECRET_ACCESS_KEY, STORAGE_KEY   (fetch only)
 set -euo pipefail
 
@@ -53,6 +58,14 @@ case "${NO_RELEASE:-0}" in
     0 | 1) ;;
     *) fail "NO_RELEASE must be 0 or 1, not '${NO_RELEASE}'." ;;
 esac
+NAME='^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$'
+[[ "${SERIES:-}" =~ $NAME ]] || fail "SERIES must name the series of trainings that people were asked about, not '${SERIES:-}'."
+DOWNLOAD_OPTIONS=(--for-training --series "$SERIES")
+if [ -n "${WITHOUT_TEST:-}" ]; then
+    [[ "$WITHOUT_TEST" =~ $NAME ]] || fail "WITHOUT_TEST must name a model test, not '$WITHOUT_TEST'."
+    [ "${NO_RELEASE:-0}" = 0 ] || fail "WITHOUT_TEST repeats a training for a release: it does not go with NO_RELEASE=1."
+    DOWNLOAD_OPTIONS+=(--without-test "$WITHOUT_TEST")
+fi
 TRAIN_OPTIONS=()
 if [ "${NO_RELEASE:-0}" = 1 ]; then TRAIN_OPTIONS+=(--no-release); fi
 case "${PHASE:-}" in
@@ -117,7 +130,8 @@ echo "== Fetching the accepted recordings"
 python3 -m venv "$RUN/fetch"
 "$RUN/fetch/bin/pip" install -q --disable-pip-version-check --require-hashes --only-binary :all: \
     -r requirements-fetch.txt
-"$RUN/fetch/bin/python" -m quenya_tts.volunteers download -o "$RUN/volunteers" --for-training | tee "$OUT/download.log"
+# It ends with an error, and with it the run, when the series is not closed or too few people are left to train on.
+"$RUN/fetch/bin/python" -m quenya_tts.volunteers download -o "$RUN/volunteers" "${DOWNLOAD_OPTIONS[@]}" | tee "$OUT/download.log"
 # The keys are not needed any more. The rest runs in a session of its own that never gets them (PHASE=train).
 unset STORAGE_ENDPOINT STORAGE_REGION STORAGE_ACCESS_KEY_ID STORAGE_SECRET_ACCESS_KEY STORAGE_KEY
 if [ "${NO_RELEASE:-0}" = 1 ]; then
@@ -197,6 +211,13 @@ for command in commands:
     subprocess.run([sys.argv[2], *shlex.split(command)[1:], "--device", "cuda"], check=True)
 EOF
 
+if [ "${NO_RELEASE:-0}" != 1 ]; then
+    echo "== Fetching what the imitation test needs"
+    # Before the training: without the outsiders' recordings no model can pass the test. They stay on the encrypted
+    # disk and go away with it. Never put them in $OUT, which is copied back.
+    "$PY" -m quenya_tts.imitation_toucan "$RUN/controls"
+fi
+
 echo "== Training ($STEPS steps, at most $((TRAIN_SECONDS / 60)) min)"
 # Toucan saves best.pt every 250 steps, so a run stopped by the time limit still has a model.
 timeout --signal=INT "$TRAIN_SECONDS" "$PY" -m quenya_tts.train --gpu_id 0 --corpora Volunteers \
@@ -216,11 +237,14 @@ if [ "${NO_RELEASE:-0}" = 1 ]; then
 fi
 
 echo "== Releasing with an artificial voice"
+# publish compares voices and does the imitation test, which can take an hour. It writes the totals of that test to
+# $OUT/release-test.json, also when the model is refused, and then ends with an error: this script stops there.
 # publish keeps the model file in TMPDIR, on the encrypted disk and outside $OUT, until it has passed its checks: what
 # is in $OUT is copied back also from a run that failed or reached its time limit. The one exception is the checkpoint
 # you ask for with --keep-checkpoint (KEEP_CHECKPOINT, above): it comes back also when the release is refused. It holds
 # a volunteer's voice, and is never to be published.
-"$PY" -m quenya_tts.publish "$BEST" --voices "$RUN/volunteers" -o "$OUT/release" --device cuda
+"$PY" -m quenya_tts.publish "$BEST" --voices "$RUN/volunteers" -o "$OUT/release" --controls "$RUN/controls" \
+    --device cuda
 "$PY" -m quenya_tts.read "Elen síla lúmenn' omentielvo." --model "$OUT/release/quenya_tts.pt" --device cuda \
     -o "$OUT/elen_sila.wav" 2>/dev/null
 "$PY" -m quenya_tts.read "Ma quetilyë Quenya? Quetin Quenya." --model "$OUT/release/quenya_tts.pt" --device cuda \

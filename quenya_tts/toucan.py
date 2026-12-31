@@ -24,7 +24,8 @@ PROXY_LANGUAGE = "fin"
 # that holds the volunteers' recordings. A change to that repository changes nothing here until someone has
 # looked at it. The reader hands Toucan its model and its vocoder from here (read.py): left to itself, Toucan
 # fetches both at whatever version the repository holds that day. (What Toucan fetches by itself for a training,
-# its aligner, its codec and the speaker encoder, and the phone recogniser are not pinned.)
+# its aligner and its codec, and the phone recogniser are not pinned. Its speaker encoder is, in a run that ends with a
+# release: cloud_run.sh has quenya_tts.imitation_toucan put the checked files in its place before the training.)
 TOUCAN_REPO = "Flux9665/ToucanTTS"
 TOUCAN_REVISION = "e0afe0ef703d2178dd7dc74ec298693ddb10e720"  # of 6 November 2024
 TOUCAN_FILES = {

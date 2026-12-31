@@ -85,6 +85,7 @@ MODELS = ("pretrained", "quenya")
 HALVES = ("imitation", "other voices")
 GROUPS = ("volunteers", "controls")
 SELF_CHECK_PASSED = "refused as it must"
+BUDGET_SECONDS = 3600  # the longest a whole test may take. quenya_tts.gcore keeps this time free after the training
 SILENCE = 1e-3  # audio whose highest peak is below this (full scale is 1) is no speech
 
 # The two speaker encoders, each at a fixed version of its repository on Hugging Face, with a checksum of every file
@@ -198,15 +199,19 @@ def people_problem(volunteers, controls, expected_ids):
         return f"only {len(controls)} controls, {LIMITS['minimum_controls']} needed"
     if set(volunteers) & set(controls):
         return "someone is both a volunteer and a control"
-    for group, people in zip(GROUPS, (volunteers, controls)):
-        short = 0
-        for clips in people.values():
-            try:
-                split_clips(clips)
-            except CannotTell:
-                short += 1
-        if short:
-            return f"{short} of the {group} have too little speech for the test, or clips of an unknown length"
+    return speech_problem("volunteers", volunteers) or speech_problem("controls", controls)
+
+
+def speech_problem(group, people):
+    """Why some of these people have too little speech, or None. group: one of GROUPS; people: {id: {clip: seconds}}."""
+    short = 0
+    for clips in people.values():
+        try:
+            split_clips(clips)
+        except CannotTell:
+            short += 1
+    if short:
+        return f"{short} of the {group} have too little speech for the test, or clips of an unknown length"
     return None
 
 
@@ -257,6 +262,17 @@ def controls_problem(manifest):
         return (f"the list of controls has {sexes['f']} women and {sexes['m']} men, at least "
                 f"{LIMITS['minimum_controls_each_sex']} of each needed")
     return None
+
+
+def controls_file_problem():
+    """
+    Why the list of the controls in this checkout cannot be used, or None. It is looked at before a training: without
+    the controls no model can pass the test, so the hours of training would be for nothing.
+    """
+    try:
+        return controls_problem(read_controls(CONTROLS_FILE))
+    except (OSError, ValueError, RecursionError):
+        return "the list of controls (quenya_tts/controls.json) is missing or cannot be read"
 
 
 # Scores
@@ -469,6 +485,13 @@ def _listen(clips, embedders):
             "voiceprint": {encoder: voiceprint([heard[name][encoder] for name in others]) for encoder in embedders}}
 
 
+def error_reason(err):
+    """What a result may say about an error: only its kind and place. Its text may hold a path with a volunteer's id."""
+    place = traceback.extract_tb(err.__traceback__)[-1]
+    return (f"an error stopped the test: {type(err).__name__} in {os.path.basename(place.filename)}, "
+            f"line {place.lineno}")
+
+
 def nothing_judged(reason):
     """The result of a test that could not be done, as run_test gives it. reason must name nobody."""
     return {"judgments": [], "other_voices": 0, "highest_pair_rise": None, "self_check": None, "reason": reason}
@@ -493,11 +516,8 @@ def run_test(volunteers, controls, voices, speak, embedders, clock, budget_secon
         return _run_test(volunteers, controls, voices, speak, embedders, clock, budget_seconds)
     except CannotTell as err:
         return nothing_judged(str(err))
-    except Exception as err:
-        # Any other error too. Its own text may hold a path with a volunteer's id: only its kind and place are kept.
-        place = traceback.extract_tb(err.__traceback__)[-1]
-        return nothing_judged(f"an error stopped the test: {type(err).__name__} in "
-                              f"{os.path.basename(place.filename)}, line {place.lineno}")
+    except Exception as err:  # any other error too
+        return nothing_judged(error_reason(err))
 
 
 def _run_test(volunteers, controls, voices, speak, embedders, clock, budget_seconds):
@@ -654,20 +674,31 @@ def _count(value):
     return value
 
 
-def _result_problem(voice, model_sha256, expected):
+def _result_problems(voice, model_sha256, expected):
+    """The problems of release_test_problems, one after the other, up to the first that makes the rest unreadable."""
     block = voice.get("release_test") if isinstance(voice, dict) else None
     if not isinstance(block, dict):
-        return "it has no result of the imitation test"
+        yield "it has no result of the imitation test"
+        return
     if block.get("version") != expected["version"]:
-        return "its imitation test is of another version than this code"
+        yield "its imitation test is of another version than this code"
+        return
     if block.get("status") != "confirmed" or expected["status"] != "confirmed":
-        return "the limits of the imitation test are still provisional"
+        yield "the limits of the imitation test are still provisional"
     if block.get("config_sha256") != fingerprint(expected):
-        return "it was tested with other settings than those of today: test it again"
+        yield "it was tested with other settings than those of today: test it again"
     if not SHA256.fullmatch(str(model_sha256)) or block.get("model_sha256") != model_sha256:
-        return "its imitation test was of another model file"
+        yield "its imitation test was of another model file"
     if block.get("verdict") != "pass" or block.get("reason"):
-        return "it did not pass the imitation test"
+        yield "it did not pass the imitation test"
+        return
+    problem = _numbers_problem(voice, block, expected)
+    if problem:
+        yield problem
+
+
+def _numbers_problem(voice, block, expected):
+    """Why the numbers of a result that says "pass" are not a pass, or None."""
     # The verdicts are worked out again from the numbers, and the noise from the spread
     limits, judgments, judged = expected["limits"], block["judgments"], []
     volunteers = _count(voice.get("volunteers"))
@@ -698,6 +729,17 @@ def _result_problem(voice, model_sha256, expected):
     return None
 
 
+def release_test_problems(voice, model_sha256, expected=None):
+    """Everything that release_test_problem looks at and finds wrong, as a list: empty only when it would say None."""
+    problems = []
+    try:
+        for problem in _result_problems(voice, model_sha256, config() if expected is None else expected):
+            problems.append(problem)
+    except (ArithmeticError, AttributeError, LookupError, OSError, TypeError, ValueError):
+        problems.append("the result of its imitation test cannot be read")
+    return problems
+
+
 def release_test_problem(voice, model_sha256, expected=None):
     """
     Why the imitation test does not allow the publication of a model, or None. voice: the release's voice.json.
@@ -707,12 +749,9 @@ def release_test_problem(voice, model_sha256, expected=None):
 
     None means only that the imitation test does not stop the model. It does not mean that the model may be
     published: the comparison of voices, the number of volunteers, the largest share and everyone's yes in step 2
-    are not looked at here.
+    are not looked at here. quenya_tts.publish.automatic_tests_problem looks at all of them but the last.
     """
-    try:
-        return _result_problem(voice, model_sha256, config() if expected is None else expected)
-    except (ArithmeticError, AttributeError, LookupError, OSError, TypeError, ValueError):
-        return "the result of its imitation test cannot be read"
+    return next(iter(release_test_problems(voice, model_sha256, expected)), None)
 
 
 def release_folder_problem(folder, expected=None):

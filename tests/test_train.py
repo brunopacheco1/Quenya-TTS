@@ -28,7 +28,8 @@ class CheckCorporaTest(unittest.TestCase):
     def mark(self, at, **extra):
         os.makedirs(os.path.dirname(self.gate), exist_ok=True)
         with open(self.gate, "w", encoding="utf8") as f:
-            json.dump({"at": at, "accepted_minutes": 61.0, **extra}, f)
+            json.dump({"at": at, "accepted_minutes": 61.0, "series": "s1",
+                       "series_closed_at": "2026-12-01T00:00:00.000+00:00", **extra}, f)
 
     def test_the_recordings_of_the_gated_download_are_noted_with_the_model(self):
         self.assertIsNone(gate_recordings(["Glaemscrafu"]), "other corpora have none")
@@ -64,6 +65,21 @@ class CheckCorporaTest(unittest.TestCase):
         self.assertIsNone(check_corpora(["Volunteers"], now=NOW))
         self.mark("2026-12-02T11:00:00+00:00")  # 25 hours before: the site's notice says a day at most
         self.assertIn("older than 24 hours", check_corpora(["Volunteers"], now=NOW))
+
+    def test_the_mark_must_name_a_series_that_was_closed_before_the_download(self):
+        at = "2026-12-03T11:00:00+00:00"
+        self.mark(at)
+        self.assertIsNone(check_corpora(["Volunteers"], now=NOW))
+        self.assertEqual(train.gate_series(["Volunteers"]), "s1")
+        self.assertIsNone(train.gate_series(["Glaemscrafu"]))
+        for wrong in ({"series": None}, {"series": ""}, {"series": 1}, {"series_closed_at": None}, {"series_closed_at": "soon"},
+                      {"series_closed_at": "2026-12-03T11:00:01Z"}, {"series_closed_at": "2026-12-03"},
+                      {"series_closed_at": "2026-12-03T10:59:59"}, {"series_closed_at": 5}):
+            self.mark(at, **wrong)
+            self.assertIn("names no series of trainings", check_corpora(["Volunteers"], now=NOW) or "", wrong)
+        with open(self.gate, "w", encoding="utf8") as f:
+            json.dump({"at": at}, f)  # a mark from before "include me"
+        self.assertIn("include me", check_corpora(["Volunteers"], now=NOW))
 
     def test_an_unreadable_mark_is_refused(self):
         os.makedirs(os.path.dirname(self.gate))
@@ -153,7 +169,8 @@ class NoReleaseTest(unittest.TestCase):
         corpus = os.path.join(self.tmp.name, "corpora", "Volunteers")
         os.makedirs(corpus, exist_ok=True)
         with open(os.path.join(corpus, "training-allowed.json"), "w", encoding="utf8") as f:
-            json.dump({"at": datetime.datetime.now(UTC).isoformat(), "volunteer_ids": volunteers,
+            json.dump({"at": datetime.datetime.now(UTC).isoformat(), "volunteer_ids": volunteers, "series": "s1",
+                       "series_closed_at": "2026-12-01T00:00:00Z",
                        "recordings": [f"v{volunteer[:8]}_r1" for volunteer in volunteers]}, f)
         with open(os.path.join(corpus, "transcript.txt"), "w", encoding="utf8") as f:
             f.writelines(f"v{volunteer[:8]}_r1_s01_001.wav|Namárië\n" for volunteer in clips or volunteers)
@@ -188,6 +205,18 @@ class NoReleaseTest(unittest.TestCase):
         self.info("new", no_release=True)
         self.assertEqual(self.start([a]), "went on")
         self.assertIn("recordings of 2 volunteers", self.start([b]))
+
+    def test_main_refuses_to_go_on_from_a_model_that_heard_someone_who_is_left_out_now(self):
+        a, b = "a" * 16, "b" * 16
+        path = os.path.join(self.tmp.name, "both")
+        os.makedirs(path)
+        write_training_info(path, ["Volunteers"], True, ["vaaaaaaaa_r1", "vbbbbbbbb_r1"], {}, volunteer_ids=[a, b])
+        checkpoint = ["--resume_checkpoint", os.path.join(path, "best.pt")]
+        self.assertEqual(self.start([a, b], *checkpoint), "went on")
+        self.assertIn("heard 1 recordings that are not in this download", self.start([a], *checkpoint))
+        self.assertIn("heard 1 recordings that are not in this download", self.start([a], "--model_dir", path))
+        self.assertEqual(self.start([a, b], "--model_dir", path), "went on")
+        self.assertEqual(self.start([a]), "went on", "from the pretrained model")
 
     def test_a_test_gets_a_folder_of_its_own(self):
         names = {train.model_folder("Models", public, no_release)
@@ -348,12 +377,14 @@ class WhatTheModelHeardTest(unittest.TestCase):
 
     def test_each_run_notes_when_its_recordings_were_fetched(self):
         model = self.folder("dated")
-        write_training_info(model, ["Volunteers"], True, ["vaaaaaaaa_r1"], {"vaaaaaaaa": 10.0}, None, "2026-12-12T09:00:00+00:00")
+        write_training_info(model, ["Volunteers"], True, ["vaaaaaaaa_r1"], {"vaaaaaaaa": 10.0}, None, "2026-12-12T09:00:00+00:00",
+                            series="s1")
         write_training_info(model, ["Glaemscrafu"], False)
         with open(os.path.join(model, "training.json"), encoding="utf8") as f:
             runs = json.load(f)["runs"]
         self.assertEqual(runs[0]["downloaded_at"], "2026-12-12T09:00:00+00:00")
         self.assertNotIn("downloaded_at", runs[1])
+        self.assertEqual([run.get("series") for run in runs], ["s1", None])
 
     def test_a_checkpoint_that_does_not_say_what_it_heard_is_refused(self):
         from quenya_tts.train import base_info
