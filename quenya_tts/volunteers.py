@@ -863,13 +863,13 @@ def models_to_take_down(tests, records):
 
 def say_untested(paths):
     """
-    Says which released model files did not pass both automatic tests as they are on the disk. That deletes nothing:
-    the file may only need the test that its version of the tools did not have.
+    Says which released model files did not pass both automatic checks as they are on the disk. That deletes nothing:
+    the file may only need the check that its version of the tools did not have.
     """
-    from quenya_tts.publish import automatic_tests_problem
+    from quenya_tts.publish import automatic_checks_problem
     for path in paths:
         if os.path.exists(path):
-            problem = automatic_tests_problem(os.path.dirname(path))
+            problem = automatic_checks_problem(os.path.dirname(path))
             if problem:
                 print(f"!!! {path}: nobody may listen to this model, and it may not be published: {problem}")
 

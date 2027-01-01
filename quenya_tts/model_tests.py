@@ -29,7 +29,7 @@ the site and says yes or no to that exact file. All must say yes, or it is not p
     python -m quenya_tts.model_tests published --test 2027-a-1a2b3c4d     # right after you published it
     python -m quenya_tts.model_tests close --test 2027-a-1a2b3c4d         # to end a test, or after a take-down
 
-"open" needs a release that passed both automatic tests, and the private training.json of its run one folder above it,
+"open" needs a release that passed both automatic checks, and the private training.json of its run one folder above it,
 which says whose recordings trained it. It gives the test its name: the series and the start of the file's SHA-256.
 "may-publish" reads everything afresh, from the storage and from the disk: run it right before a publication, never
 from memory. What it cannot see is in README.md, under "What is published, and when".
@@ -317,8 +317,7 @@ def says_passed(results):
         return all(map(says_passed, results))
     if not isinstance(results, dict):
         return True
-    return all(value is True if name == "passed" else value == "pass" if name == "verdict" else says_passed(value)
-               for name, value in results.items())
+    return all(value is True if name == "passed" else says_passed(value) for name, value in results.items())
 
 
 def test_names(bucket):
@@ -646,7 +645,7 @@ def open_test(bucket, release, series, now):
     """
     from quenya_tts import publish
     from quenya_tts.toucan import file_sha256
-    problem = publish.automatic_tests_problem(release)
+    problem = publish.automatic_checks_problem(release)
     if problem:
         raise Refused(f"nobody may listen to this model: {problem}")
     voice, people, info = read_release(release)
@@ -678,7 +677,8 @@ def open_test(bucket, release, series, now):
               "seconds": round(sum((info.get("volunteer_seconds") or {}).values()), 1),
               "results": {"comparison": {"passed": True, **{field: voice[field] for field in (
                               "highest_similarity", "model_audio_highest_similarity", "threshold")}},
-                          "imitation": {field: voice["release_test"][field] for field in ("verdict", "tested_at")}},
+                          "imitation": {"passed": True, **{field: voice["imitation_check"][field] for field in (
+                              "largest_gain", "limit")}}},
               "voice_sha256": file_sha256(os.path.join(release, "voice.json"))}
     # of one size for everybody: the list of someone's recordings would show how many there are
     invitation = {"test": name, "series": series, "model_sha256": sha256, "opened_at": opened_at}
@@ -935,7 +935,7 @@ def main():
                         "recordings, and nothing of the series is trained before its first day", series=series)
     command("announced", "how many people got the notice about a series, left their recordings out, or are paused",
             series=series)
-    command("open", "open the model test of a release that passed both automatic tests: the site asks everyone whose "
+    command("open", "open the model test of a release that passed both automatic checks: the site asks everyone whose "
                     "recordings trained it", release=release, series=series)
     command("list", "the model tests that are open now: dates and numbers. It changes nothing")
     command("status", "how many people answered what in a model test, and its verdict", test=test)
@@ -970,7 +970,7 @@ def main():
             if problems:
                 parser.exit(1, f"This model must NOT be published: {len(problems)} things are missing or wrong.\n")
             print("Everyone whose recordings trained this exact model file said yes to it, everybody's days are over, and "
-                  "both automatic tests are passed. This holds now: ask again if you do not publish it right away.\n"
+                  "both automatic checks are passed. This holds now: ask again if you do not publish it right away.\n"
                   "This tool cannot see the rest of what is needed: the updated impact assessment, the qualified view, "
                   "and your new decision (README.md, \"What is published, and when\").\n"
                   f"Right after the publication: python -m quenya_tts.model_tests published --test {name}")

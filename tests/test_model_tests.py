@@ -128,9 +128,6 @@ class Site(storage.LocalFolders):
             self.put(f"volunteers/{volunteer}/consent.json", storage.consent(
                 consent_version="2027-01-01", accepted_at="2027-01-01T10:00:00Z", credit_name=f"Name of {volunteer}"))
             self.record(volunteer, "r1")
-        confirmed = mock.patch.object(imitation, "STATUS", "confirmed")
-        confirmed.start()
-        self.addCleanup(confirmed.stop)
 
     # what is stored
 
@@ -203,7 +200,7 @@ class Site(storage.LocalFolders):
     # what is on this computer
 
     def release(self, people=None, name="run", series="s1", weights=b"weights", recordings=("r1",)):
-        """A run with a release that passed both automatic tests, made of these people's recordings. Returns its folder."""
+        """A run with a release that passed both automatic checks, made of these people's recordings. Returns its folder."""
         people = self.PEOPLE if people is None else people
         folder = os.path.join(self.tmp.name, "runs", name, "release")
         os.makedirs(folder)
@@ -218,7 +215,7 @@ class Site(storage.LocalFolders):
             threshold=0.25, model_audio_highest_similarity=0.2, model_audio_sentences=6, volunteers=len(people),
             largest_share_percent=round(100 / len(people), 1), rules={"minimum_volunteers": 5, "maximum_share_percent": 50.0},
             model_sha256=sha256, recordings_fetched_at=self.TRAINED.isoformat(), prepared_at="2027-01-20T12:00:00+00:00",
-            release_test=imitation.report(model_sha256=sha256, **releases.passed(len(people))))
+            imitation_check=imitation.record(0.01, len(people), 6, sha256))
         for path, content in (("quenya_tts.pt", weights), ("MODEL_LICENSE.md", b"BigScience Open RAIL-M License"),
                               ("MODEL_CARD.md", b"x"), ("CREDITS.txt", b"x"), ("voice.json", json.dumps(voice).encode()),
                               ("../training.json", json.dumps(info).encode()),
@@ -803,6 +800,9 @@ class OpenTest(Site):
         self.assertEqual({key: record[key] for key in record if key != "results"}, {
             "test": name, "series": "s1", "model_sha256": sha256, "opened_at": "2027-01-22T06:00:00.000+00:00",
             "volunteers": 6, "seconds": 120.0, "voice_sha256": file_sha256(os.path.join(folder, "voice.json"))})
+        self.assertEqual(record["results"], {
+            "comparison": {"passed": True, "highest_similarity": 0.1, "model_audio_highest_similarity": 0.2, "threshold": 0.25},
+            "imitation": {"passed": True, "largest_gain": 0.01, "limit": 0.15}})
         self.assertNamesNobody(json.dumps(record))
         for volunteer in self.PEOPLE:
             invited = self.get(f"volunteers/{volunteer}/model-tests/{name}/invited.json")
@@ -856,11 +856,12 @@ class OpenTest(Site):
         self.assertEqual(written[-1], f"model-tests/{name}.json", "the site shows nothing before it is there")
         self.assertEqual(len(written), 7)
 
-    def test_both_automatic_tests_must_be_passed_by_this_very_file(self):
+    def test_both_automatic_checks_must_be_passed_by_this_very_file(self):
         folder = self.release()
-        with mock.patch.object(imitation, "STATUS", "provisional"):
-            self.refused("provisional", self.open, folder)
-        self.change(folder, "voice.json", highest_similarity=0.3)
+        check = imitation.record(0.01, 5, 6, hashlib.sha256(b"weights").hexdigest())
+        self.change(folder, "voice.json", imitation_check={**check, "largest_gain": 0.2})
+        self.refused("did not pass the imitation check", self.open, folder)
+        self.change(folder, "voice.json", imitation_check=check, highest_similarity=0.3)
         self.refused("sounds like one of the volunteers", self.open, folder)
         self.change(folder, "voice.json", highest_similarity=0.1)
         with open(os.path.join(folder, "quenya_tts.pt"), "ab") as f:
@@ -1054,8 +1055,8 @@ class PublicationTest(Site):
 
     def test_the_folder_must_hold_the_very_file_and_everything_that_goes_with_it(self):
         folder, _ = self.with_test()
-        with mock.patch.object(imitation, "STATUS", "provisional"):
-            self.assertIn("provisional", self.may_publish(folder)[1])
+        with mock.patch.object(imitation, "LIMIT", 0):
+            self.assertIn("did not pass the imitation check", self.may_publish(folder)[1])
         os.rename(os.path.join(folder, "CREDITS.txt"), os.path.join(folder, "x"))
         code, printed = self.may_publish(folder)
         self.assertEqual(code, 1)
@@ -1350,10 +1351,10 @@ class CheckModelsTest(Site):
         self.assertNotIn(said, self.check())
         self.assertNotIn(said, self.command(volunteers, "check", "--release", self.release())[1])
 
-    def test_a_release_that_did_not_pass_both_tests_is_said_and_kept(self):
+    def test_a_release_that_did_not_pass_both_checks_is_said_and_kept(self):
         folder = self.release()
-        with mock.patch.object(imitation, "STATUS", "provisional"):
-            self.assertRegex(self.check(), f"!!! {re.escape(folder)}.*nobody may listen to this model.*provisional")
+        with mock.patch.object(imitation, "LIMIT", 0):
+            self.assertRegex(self.check(), f"!!! {re.escape(folder)}.*nobody may listen to this model.*imitation check")
         self.assertTrue(self.there(folder))
 
     def test_a_test_that_cannot_be_read_deletes_nothing_and_stops_nothing(self):

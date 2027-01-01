@@ -11,7 +11,7 @@ import unittest
 from types import SimpleNamespace as NS
 from unittest import mock
 
-from quenya_tts import gcore, imitation
+from quenya_tts import gcore
 
 try:
     import yaml  # only to check that cloud-init can read the user data; not needed by gcore
@@ -239,9 +239,8 @@ class CopyBackTest(unittest.TestCase):
                 self.assertIn("export SERIES=s1\n", sent)
                 self.assertIn(f"export WITHOUT_TEST={test or chr(39) * 2}\n", sent)
 
-    def test_the_time_of_the_imitation_test_is_not_used_for_training(self):
-        self.assertGreaterEqual(gcore.TEST_MINUTES * 60, imitation.BUDGET_SECONDS)
-        for no_release, minutes in ((False, 360 - 30 - 60 - 20), (True, 360 - 30 - 20)):
+    def test_the_time_of_the_imitation_check_is_not_used_for_training(self):
+        for no_release, minutes in ((False, 360 - 30 - 10 - 20), (True, 360 - 30 - 20)):
             self.run_on(0, no_release, hours=6)
             seconds = int(self.sent[1].split("export TRAIN_SECONDS=")[1].split("\n")[0])
             self.assertAlmostEqual(seconds, minutes * 60, delta=5)
@@ -249,10 +248,10 @@ class CopyBackTest(unittest.TestCase):
 
 class TrainCommandTest(unittest.TestCase):
 
-    def start(self, *options, licence="the licence is not complete", controls=None, series=None, command=("--series", "s1")):
+    def start(self, *options, licence="the licence is not complete", series=None, command=("--series", "s1")):
         """
-        Starts "train" and stops it where it asks Gcore for the region. licence, controls, series: the problem with
-        the licence, with the list of the imitation test's outsiders, and with the series of trainings.
+        Starts "train" and stops it where it asks Gcore for the region. licence, series: the problem with the licence,
+        and with the series of trainings.
         """
         class Asked(Exception):
             pass
@@ -266,7 +265,6 @@ class TrainCommandTest(unittest.TestCase):
                 mock.patch.dict(os.environ, {name: "x" for name in gcore.STORAGE_SETTINGS}), \
                 mock.patch.object(gcore, "local_commit", return_value="0123abcd" * 5), \
                 mock.patch("quenya_tts.publish.licence_problem", return_value=licence), \
-                mock.patch("quenya_tts.imitation.controls_file_problem", return_value=controls), \
                 mock.patch("quenya_tts.volunteers.Bucket.from_environment", side_effect=lambda name: name), \
                 mock.patch("quenya_tts.volunteers.training_problem", self.asked), \
                 mock.patch("sys.stderr"):
@@ -280,11 +278,6 @@ class TrainCommandTest(unittest.TestCase):
     def test_the_licence_is_needed_for_a_release_only(self):
         self.assertIn("No machine was created: the licence is not complete", self.start())
         self.assertEqual(self.start("--no-release"), "went on")
-
-    def test_the_outsiders_of_the_imitation_test_are_needed_for_a_release_only(self):
-        missing = "the list of controls has 0 speakers"
-        self.assertIn(f"No machine was created: {missing}", self.start(licence=None, controls=missing))
-        self.assertEqual(self.start("--no-release", licence=None, controls=missing), "went on")
         self.assertEqual(self.start(licence=None), "went on")
 
     def test_no_machine_without_an_announced_series_with_enough_people(self):
@@ -298,7 +291,7 @@ class TrainCommandTest(unittest.TestCase):
         self.assertEqual(self.start("--without-test", "t1", "--no-release", licence=None), 2)
 
     def test_a_time_limit_without_time_for_training_is_refused(self):
-        for hours, options, result in (("1.8", (), 2), ("1.9", (), "went on"), ("nan", (), 2),
+        for hours, options, result in (("1.0", (), 2), ("1.1", (), "went on"), ("nan", (), 2),
                                        ("0.8", ("--no-release",), 2), ("0.9", ("--no-release",), "went on")):
             self.assertEqual(self.start("--max-hours", hours, *options, licence=None), result, (hours, options))
 
@@ -470,12 +463,10 @@ class RunScriptTest(unittest.TestCase):
         code, said, calls, out = self.run_part(*part, 0, model)
         self.assertEqual(code, 0, said)
         self.assertNotIn("--no-release", calls)
-        # what the imitation test needs is fetched before the hours of training, to the encrypted disk and not to out/
+        # the pinned encoder is in its place before the training loads it
         steps = [calls.index(f"quenya_tts.{tool}") for tool in ("imitation_toucan", "train", "publish", "read")]
         self.assertEqual(steps, sorted(steps))
-        controls = os.path.join(os.path.dirname(out), "controls")
-        self.assertIn(f"quenya_tts.imitation_toucan {controls}\n", calls)
-        self.assertIn(f"-o {out}/release --controls {controls} --device cuda\n", calls)
+        self.assertIn(f"-o {out}/release --device cuda\n", calls)
         code, said, calls, out = self.run_part(*part, 1, model)
         self.assertEqual(code, 0, said)
         self.assertIn("--no-release", calls)
@@ -489,7 +480,7 @@ class RunScriptTest(unittest.TestCase):
         code, _, calls, _ = self.run_part('if [ "${NO_RELEASE:-0}" != 1 ]; then\n    echo "== Fetching', "fi # PHASE", 0,
                                           model, works=False)
         self.assertNotEqual(code, 0)
-        self.assertNotIn("quenya_tts.train", calls, "no training without the outsiders of the imitation test")
+        self.assertNotIn("quenya_tts.train", calls, "no training without the pinned encoder")
         code, _, calls, out = self.run_part('echo "== Training', "fi # PHASE", 0, model, works=False)
         self.assertNotEqual(code, 0)
         self.assertNotIn("quenya_tts.read", calls, "nothing reads with a refused model")
