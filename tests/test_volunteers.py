@@ -52,6 +52,12 @@ class FakeClient:
     def head_object(self, Bucket, Key):
         return {"Metadata": self.objects[Key][1]}
 
+    def put_object(self, Bucket, Key, Body, ContentType, Metadata):
+        self.objects[Key] = (Body, Metadata)
+
+    def delete_object(self, Bucket, Key):
+        self.objects.pop(Key, None)
+
 
 KEY = bytes([9] * 32)
 
@@ -103,11 +109,14 @@ VOLUNTEER = "0123456789abcdef"
 RECORDING = "rabc123def"
 
 
+# what a volunteer ticks in step 1: the consent to training and testing, and no yes to publishing
+STEP_1 = {"own_voice": True, "train_and_test": True, "terms": True}
+
+
 def accepted_site(extra=None):
     objects = {
         f"accepted/{VOLUNTEER}/{RECORDING}": (b"", {"seconds": "4.0"}),
-        f"volunteers/{VOLUNTEER}/consent.json": ({"licence": "training-only", "credit_name": "Ana",
-                                                 "consent_version": "2026-10-18"}, {}),
+        f"volunteers/{VOLUNTEER}/consent.json": (consent(), {}),
         f"recordings/{VOLUNTEER}/{RECORDING}/recording.json": ({
             "id": RECORDING, "session": 1, "status": "accepted", "created_at": "2026-10-18T10:00:00Z",
             "review": {"s01_001": {"status": "good"}, "s01_002": {"status": "good"}}}, {}),
@@ -140,12 +149,18 @@ class TrainingGateTest(unittest.TestCase):
 
 
 def consent(**extra):
-    return {"licence": "training-only", "credit_name": "Ana", "consent_version": "2026-10-18", **extra}
+    return {"licence": "training-only", "credit_name": "Ana", "consent_version": "2026-10-18",
+            "accepted": dict(STEP_1), **extra}
 
 
 def recording_json(**extra):
     return {"id": RECORDING, "session": 1, "status": "accepted", "created_at": "2026-10-18T10:00:00Z",
             "review": {"s01_001": {"status": "good"}}, **extra}
+
+
+# a series of trainings that includes everyone, with all their recordings (tests/test_model_tests.py has the real ones)
+EVERYONE = types.SimpleNamespace(name="s1", record={"starts_at": "2026-11-30T00:00:00.000+00:00"},
+                                 problem=lambda volunteer: None, uses=lambda volunteer, recording: True)
 
 
 class LocalFolders(unittest.TestCase):
@@ -191,9 +206,10 @@ class DownloadTest(LocalFolders):
         self.assertEqual(sorted(os.listdir(folder)), ["recording.json", "s01_001.wav", "s01_002.wav"])
         self.assertEqual(result[0][1], f"v01234567_{RECORDING}")
         rows = self.tsv_rows()
-        self.assertEqual(rows[0][-1], "models")
+        self.assertEqual(rows[0], ["folder", "speaker", "credit_name", "sharing", "consent_version", "session",
+                                   "good_lines"], "nothing about publishing a model")
         self.assertEqual(rows[1], [f"{VOLUNTEER}/{RECORDING}", f"v01234567_{RECORDING}", "Ana", "training-only",
-                                   "2026-10-18", "1", "2", "no"])
+                                   "2026-10-18", "1", "2"])
 
     def test_writes_the_rules_in_force(self):
         self.download(accepted_site())
@@ -264,7 +280,7 @@ class DownloadTest(LocalFolders):
         result, printed = self.download(site)
         self.assertEqual(result, [])
         self.assertFalse(os.path.exists(os.path.join(self.out, VOLUNTEER)), "the folder holds what may be trained on")
-        self.assertIn(f"deleted {VOLUNTEER}/{RECORDING}: this download does not use it", printed)
+        self.assertIn("deleted the local copies of 1 recording of 1 volunteer: this download does not use them", printed)
         self.assertTrue(os.path.exists(os.path.join(notes, "listening")))
         self.assertEqual(self.tsv_rows(), [self.tsv_rows()[0]])  # only the header: nobody is listed
         # a recording still in its waiting time is not kept either
@@ -272,7 +288,7 @@ class DownloadTest(LocalFolders):
         path = f"recordings/{VOLUNTEER}/{RECORDING}/recording.json"
         waiting = accepted_site({path: (recording_json(reviewed_at="2026-11-25T00:00:00Z"), {})})
         self.assertEqual(len(self.download(waiting, now=now)[0]), 1)
-        self.assertEqual(self.download(waiting, for_training=True, now=now)[0], [])
+        self.assertEqual(self.download(waiting, for_training=True, now=now, series=EVERYONE)[0], [])
         self.assertFalse(os.path.exists(folder))
 
     def test_every_run_deletes_the_prepared_corpus_but_keeps_the_model_without_an_erasure(self):
@@ -305,22 +321,31 @@ class DownloadTest(LocalFolders):
         site = accepted_site({"stats/rules.json": ({"consent_minimum_version": "2026-10-18"}, {})})
         self.assertEqual(len(self.download(site)[0]), 1)
 
-    def test_for_models_keeps_only_volunteers_who_agreed_to_publishing_the_models(self):
-        agreed = {"own_voice": True, "training": True, "terms": True}
-        single = {"own_voice": True, "open_model": True, "terms": True}  # the one consent of 2026-12-20
-        for accepted, kept in [(None, False), ({**agreed, "models": False}, False), ({**agreed, "models": True}, True),
-                               (single, True)]:
+    def test_only_the_consent_to_training_and_testing_counts(self):
+        # the ids of earlier terms stood for other texts, also "training", and "open_model" and "models" for a yes
+        # to publishing: none of them is step 1, whatever the version of the terms says
+        old = {"own_voice": True, "terms": True}
+        for accepted in (None, "everything", ["train_and_test"], {}, old, {**old, "training": True},
+                         {**old, "open_model": True}, {**old, "training": True, "models": True},
+                         {**old, "train_and_test": False}, {**old, "train_and_test": "yes"}, {**old, "train_and_test": 1}):
             with self.subTest(accepted=accepted):
-                record = consent(accepted=accepted) if accepted else consent()
-                site = accepted_site({f"volunteers/{VOLUNTEER}/consent.json": (record, {})})
-                result, printed = self.download(site, for_models=True)
-                self.assertEqual(len(result), 1 if kept else 0)
-                if kept:
-                    self.assertEqual(self.tsv_rows()[1][-1], "yes")
-                else:
-                    self.assertIn("did not agree to the publication of the models", printed)
-                # without --for-models everyone with a valid consent is downloaded
-                self.assertEqual(len(self.download(site)[0]), 1)
+                record = consent(accepted=accepted, consent_version="2027-01-15")
+                result, printed = self.download(accepted_site({f"volunteers/{VOLUNTEER}/consent.json": (record, {})}))
+                self.assertEqual(result, [])
+                self.assertIn(f"left out volunteer {VOLUNTEER}: they did not tick the consent to training and testing "
+                              "(train_and_test)", printed)
+                self.assertFalse(os.path.exists(os.path.join(self.out, VOLUNTEER)))
+        record = consent()
+        del record["accepted"]
+        self.assertIn("train_and_test", volunteers.consent_problem(record, volunteers.RULES))
+        self.assertIsNone(volunteers.consent_problem(consent(), volunteers.RULES))
+
+    def test_no_option_asks_for_a_consent_to_publish(self):
+        said = io.StringIO()
+        with mock.patch("sys.argv", ["volunteers", "download", "-o", self.out, "--for-models"]), \
+                contextlib.redirect_stderr(said), self.assertRaises(SystemExit):
+            volunteers.main()
+        self.assertIn("unrecognized arguments: --for-models", said.getvalue())
 
     def test_for_training_leaves_out_recordings_still_in_their_waiting_time(self):
         now = datetime.datetime(2026, 12, 1, tzinfo=UTC)
@@ -331,7 +356,7 @@ class DownloadTest(LocalFolders):
             with self.subTest(reviewed_at=reviewed_at):
                 record = recording_json(reviewed_at=reviewed_at) if reviewed_at else recording_json()
                 site = accepted_site({path: (record, {})})
-                result, printed = self.download(site, for_training=True, now=now)
+                result, printed = self.download(site, for_training=True, now=now, series=EVERYONE)
                 self.assertEqual(len(result), 1 if kept else 0)
                 if reason:
                     self.assertIn(f"left out 1 recording: {reason}", printed)
@@ -340,7 +365,30 @@ class DownloadTest(LocalFolders):
         # the site's own waiting time wins over the default
         site = accepted_site({path: (recording_json(reviewed_at="2026-11-25T00:00:00Z"), {}),
                               "stats/rules.json": ({"recording_wait_days": 5}, {})})
-        self.assertEqual(len(self.download(site, for_training=True, now=now)[0]), 1)
+        self.assertEqual(len(self.download(site, for_training=True, now=now, series=EVERYONE)[0]), 1)
+
+    def test_no_training_without_a_series(self):
+        with self.assertRaises(ValueError):
+            volunteers.download(accepted_site(), self.out, for_training=True)
+        for options, said in ((["--for-training"], "--for-training needs --series"),
+                              (["--series", "s1"], "go with --for-training"),
+                              (["--without-test", "t1"], "go with --for-training")):
+            printed = io.StringIO()
+            with mock.patch.object(volunteers.Bucket, "from_environment", side_effect=AssertionError("not asked")), \
+                    mock.patch("sys.argv", ["volunteers", "download", "-o", self.out, *options]), \
+                    contextlib.redirect_stderr(printed), self.assertRaises(SystemExit) as stop:
+                volunteers.main()
+            self.assertEqual(stop.exception.code, 2)
+            self.assertIn(said, printed.getvalue())
+
+    def test_someone_whose_invitation_was_ended_is_left_out_of_every_download(self):
+        ended = {f"volunteers/{VOLUNTEER}/ended.json": ({"ended_at": "2026-11-20T00:00:00Z"}, {})}
+        result, printed = self.download(accepted_site(ended))
+        self.assertEqual(result, [])
+        self.assertIn("left out 1 volunteer: their invitation to the site was ended", printed)
+        self.assertNotIn(VOLUNTEER, printed)
+        # also one that is no JSON object: something is there
+        self.assertEqual(self.download(accepted_site({f"volunteers/{VOLUNTEER}/ended.json": (b"", {})}))[0], [])
 
     def test_deletes_kept_checkpoints_of_runs_older_than_an_erasure(self):
         runs = os.path.join(self.tmp.name, "runs")
@@ -369,14 +417,27 @@ class GateTest(LocalFolders):
         os.makedirs(self.out)
         downloaded = [(os.path.join(self.out, VOLUNTEER, "r2"), "v01234567_r2", {}, {}, []),
                       (os.path.join(self.out, VOLUNTEER, RECORDING), "v01234567_r1", {}, {}, [])]
-        path = volunteers.write_gate(self.out, now, 3630, downloaded)
+        path = volunteers.write_gate(self.out, now, 3630, downloaded, EVERYONE)
         with open(path, encoding="utf8") as f:
-            self.assertEqual(json.load(f), {"at": "2026-12-01T00:00:00+00:00", "accepted_minutes": 60.5,
-                                            "recordings": ["v01234567_r1", "v01234567_r2"]})
+            self.assertEqual(json.load(f), {"series": "s1", "series_starts_at": "2026-11-30T00:00:00.000+00:00",
+                                            "at": "2026-12-01T00:00:00+00:00", "accepted_minutes": 60.5,
+                                            "recordings": ["v01234567_r1", "v01234567_r2"],
+                                            "volunteer_ids": [VOLUNTEER]})
         command = volunteers.prepare_commands(downloaded, "recording/script.tsv", path)[0]
         self.assertTrue(command.startswith("python -m quenya_tts.prepare_corpus --audio "))
         self.assertTrue(command.endswith(f"--name Volunteers --gate {path}"))
         self.assertNotIn("--gate", volunteers.prepare_commands(downloaded, "recording/script.tsv")[0])
+
+    def test_publish_takes_the_ids_and_recordings_that_the_mark_gives(self):
+        # what quenya_tts.train copies from the mark into training.json is what quenya_tts.publish asks for
+        from quenya_tts import publish
+        now = datetime.datetime(2026, 12, 1, tzinfo=UTC)
+        downloaded, _ = self.download(accepted_site(), now=now)
+        with open(volunteers.write_gate(self.out, now, 3630, downloaded), encoding="utf8") as f:
+            mark = json.load(f)
+        info = {"volunteer_recordings": mark["recordings"], "volunteer_ids": mark["volunteer_ids"]}
+        self.assertEqual(info["volunteer_ids"], [VOLUNTEER], "whole ids, not the first 8 characters")
+        self.assertIsNone(publish.recordings_problem(info, self.out))
 
     def test_a_new_download_removes_an_earlier_mark(self):
         os.makedirs(self.out)
@@ -483,6 +544,7 @@ class AfterADeletionTest(LocalFolders):
                              ({"consent": proof}, True),                       # an older record: a withdrawal
                              ({"reason": "inactive", "consent": proof}, False),
                              ({"reason": "ended", "consent": proof}, False),
+                             ({"reason": "unused", "consent": proof}, False),
                              ({"reason": "ended", "withdrawn_at": "2026-10-25T00:00:00Z", "consent": proof}, False),
                              ({"reason": "withdrawn", "withdrawn_at": "2026-10-25T00:00:00Z", "consent": proof}, True),
                              ({"reason": "withdrawn"}, False)]:                 # nothing of theirs was accepted
@@ -495,8 +557,14 @@ class AfterADeletionTest(LocalFolders):
                 self.assertTrue(os.path.exists(os.path.join(after, "release", "quenya_tts.pt")), "trained after it")
                 self.assertFalse(os.path.exists(os.path.join(before, "private")), "the kept checkpoint goes after any deletion")
                 self.assertTrue(os.path.exists(os.path.join(after, "private")))
+                released = os.path.join(before, "release", "quenya_tts.pt")
+                never = f"!!! {released}: the model learned from a volunteer whose account was deleted since. If it is not published yet, it never will be"
                 if gone:
                     self.assertIn("If you published it, take it down too", printed)
+                    self.assertNotIn("it never will be", printed)
+                else:
+                    self.assertIn(never, printed, "nobody is left to say yes to it")
+                self.assertNotIn(f"!!! {os.path.join(after, 'release')}", printed)
                 import shutil
                 shutil.rmtree(runs)
 
@@ -545,13 +613,13 @@ class AfterADeletionTest(LocalFolders):
         taken = consent(accepted={**agreed, "models": False}, models_withdrawn_at="2026-12-05T08:00:00Z")
         site = accepted_site({f"volunteers/{VOLUNTEER}/consent.json": (taken, {})})
         result, printed = self.download(site, now=now)
-        self.assertEqual(len(result), 1, "their recordings stay in use for training")
+        self.assertEqual(result, [], "a consent from before step 1 trains nothing any more")
         self.assertIn(f"!!! volunteer {VOLUNTEER} took back their consent to the publication of models on 2026-12-05", printed)
         self.assertIn("stop offering it by 2027-01-05", printed)
         self.assertNotIn("took back", self.download(site, now=now + datetime.timedelta(days=70))[1])
-        # given again: nothing to say
+        # given again under those terms: that was no yes to one exact model, so it takes nothing back
         again = consent(accepted={**agreed, "models": True}, models_withdrawn_at="2026-12-05T08:00:00Z")
-        self.assertNotIn("took back", self.download(accepted_site({f"volunteers/{VOLUNTEER}/consent.json": (again, {})}), now=now)[1])
+        self.assertIn("took back", self.download(accepted_site({f"volunteers/{VOLUNTEER}/consent.json": (again, {})}), now=now)[1])
 
 class ThirdRoundTest(LocalFolders):
     """What the third review of December 2026 added."""
@@ -683,14 +751,24 @@ class FourthRoundTest(LocalFolders):
         self.assertFalse(os.path.exists(before), "the deletion was no withdrawal, but the consent to publish was gone")
         self.assertIn("taken back their consent to the publication of models", printed)
 
-    def test_a_model_file_stays_when_the_consent_was_given_again_or_never_taken_back(self):
+    def test_a_model_file_stays_only_when_the_consent_was_never_taken_back(self):
         runs = os.path.join(self.tmp.name, "runs")
         kept = self.run_folder(runs, "20260701-120000", "2026-07-01T12:00:00+00:00")
-        again = consent(accepted={**self.AGREED, "models": True}, models_withdrawn_at="2026-08-01T08:00:00Z")
-        self.download(accepted_site({f"volunteers/{VOLUNTEER}/consent.json": (again, {})}), runs=runs, now=self.NOW)
-        self.assertTrue(os.path.exists(kept))
         self.download(accepted_site(), runs=runs, now=self.NOW)
         self.assertTrue(os.path.exists(kept))
+        # given again under the old terms: no yes of those terms makes a model publishable any more
+        again = consent(accepted={**self.AGREED, "models": True}, models_withdrawn_at="2026-08-01T08:00:00Z")
+        self.download(accepted_site({f"volunteers/{VOLUNTEER}/consent.json": (again, {})}), runs=runs, now=self.NOW)
+        self.assertFalse(os.path.exists(kept))
+
+    def test_a_release_that_does_not_say_it_was_for_audio_only_counts_as_one_to_publish(self):
+        # quenya_tts.publish does not write weights_may_be_published any more
+        runs = os.path.join(self.tmp.name, "runs")
+        before = self.run_folder(runs, "20260701-120000", "2026-07-01T12:00:00+00:00")
+        with open(os.path.join(os.path.dirname(before), "voice.json"), "w", encoding="utf8") as f:
+            json.dump({"volunteers": 5}, f)
+        self.download(self.taken_back_site(), runs=runs, now=self.NOW)
+        self.assertFalse(os.path.exists(before))
 
     def check(self, bucket, output, runs=None):
         printed = io.StringIO()
@@ -831,6 +909,22 @@ class FifthRoundTest(LocalFolders):
         self.assertFalse(os.path.exists(os.path.join(ready, "quenya_tts.pt")))
         self.assertTrue(os.path.exists(os.path.join(audio_only, "quenya_tts.pt")), "never one to publish")
         self.assertIn("taken back their consent to the publication of models", printed)
+
+    def test_a_release_kept_elsewhere_whose_volunteer_was_deleted_by_the_site_is_said(self):
+        record = {"volunteer": VOLUNTEER, "erased_at": "2026-08-01T00:00:00Z", "reason": "inactive",
+                  "consent": {"consent_version": "2026-06-01"}}
+        site = bucket_with({f"erasures/{VOLUNTEER}.json": (record, {})})
+        heard = self.release("heard", heard=[f"v{VOLUNTEER[:8]}_r1"])
+        unknown = self.release("unknown")
+        others = self.release("others", heard=["vffffffff_r2"])
+        printed = self.check(site, [heard, unknown, others])
+        for folder, said in ((heard, "the model learned from a volunteer whose account was deleted since"),
+                             (unknown, "the model may have learned from a volunteer (no training.json says from whom)")):
+            path = os.path.join(folder, "quenya_tts.pt")
+            self.assertTrue(os.path.exists(path), "if it is published it may stay, and nothing here knows")
+            self.assertIn(f"!!! {path}: {said}", printed)
+            self.assertNotIn(f"checked {path}", printed)
+        self.assertIn(f"checked {os.path.join(others, 'quenya_tts.pt')}: nobody it learned from", printed)
 
     def test_a_release_that_cannot_be_judged_is_said_so(self):
         undated = self.release("undated", fetched=None)
@@ -974,25 +1068,21 @@ class FifthRoundTest(LocalFolders):
         self.assertFalse(os.path.exists(os.path.join(self.out, VOLUNTEER)), "and the copies just made are deleted")
         self.assertEqual(self.tsv_rows()[1:], [])
 
-    def test_a_models_consent_taken_back_while_their_recordings_are_fetched_takes_them_out_of_a_models_download(self):
-        agreed = consent(accepted={**self.AGREED, "models": True})
-        site = accepted_site({f"volunteers/{VOLUNTEER}/consent.json": (agreed, {})})
-        taken = consent(accepted={**self.AGREED, "models": False}, models_withdrawn_at="2026-12-11T23:59:00Z")
+    def test_a_consent_that_does_not_cover_training_any_more_while_their_recordings_are_fetched_takes_them_out(self):
+        site = accepted_site()
+        other = consent(accepted=self.AGREED)
         read = site.read
 
-        def then_taken_back(key):
+        def then_changed(key):
             data = read(key)
             if key.endswith("s01_001.wav"):
-                site.client.objects.update(bucket_with({f"volunteers/{VOLUNTEER}/consent.json": (taken, {})}).client.objects)
+                site.client.objects.update(bucket_with({f"volunteers/{VOLUNTEER}/consent.json": (other, {})}).client.objects)
             return data
-        site.read = then_taken_back
-        result, printed = self.download(site, for_models=True, now=self.NOW)
+        site.read = then_changed
+        result, printed = self.download(site, now=self.NOW)
         self.assertEqual(result, [])
-        self.assertIn(f"left out volunteer {VOLUNTEER}: did not agree to the publication of the models", printed)
+        self.assertIn(f"left out volunteer {VOLUNTEER}: they did not tick the consent to training and testing", printed)
         self.assertFalse(os.path.exists(os.path.join(self.out, VOLUNTEER)))
-        # without --for-models their recordings stay in use, as the site tells them
-        site.read = read
-        self.assertEqual(len(self.download(site, now=self.NOW)[0]), 1)
 
     def test_a_record_without_a_readable_time_that_appears_while_a_download_runs_does_not_stop_it_half_way(self):
         # a damaged record, or one that is not the site's: the account still counts as gone
@@ -1223,12 +1313,11 @@ class DamagedRecordsTest(LocalFolders):
                 self.assertEqual(result, [])
                 self.assertIn(f"left out volunteer {VOLUNTEER}: no consent record", printed)
                 self.assertFalse(os.path.exists(os.path.join(self.out, VOLUNTEER)))
-        # what was agreed to must be a JSON object to count for the publication of models
+        # what was agreed to must be a JSON object to count
         odd = consent(accepted="everything", models_withdrawn_at="2026-12-01T00:00:00Z")
-        result, printed = self.download(accepted_site({f"volunteers/{VOLUNTEER}/consent.json": (odd, {})}),
-                                        for_models=True, now=self.NOW)
+        result, printed = self.download(accepted_site({f"volunteers/{VOLUNTEER}/consent.json": (odd, {})}), now=self.NOW)
         self.assertEqual(result, [])
-        self.assertIn("did not agree to the publication of the models", printed)
+        self.assertIn("they did not tick the consent to training and testing", printed)
         # and one that turns into something else while their recordings are fetched takes them out again
         site = self.appearing(accepted_site(), {f"volunteers/{VOLUNTEER}/consent.json": (b"[]", {})},
                               "while their recordings are fetched")
@@ -1291,7 +1380,7 @@ class DamagedRecordsTest(LocalFolders):
                 record = {"volunteer": VOLUNTEER, "erased_at": "2026-12-01T09:00:00Z", "reason": reason, "consent": self.PROOF}
                 self.assertEqual(volunteers.withdrawals([record]), {VOLUNTEER: at})
                 self.assertEqual(len(volunteers.withdrawal_notices([record], self.NOW)), 1)
-        for reason in ("ended", "inactive"):
+        for reason in ("ended", "inactive", "unused"):
             with self.subTest(reason=reason):
                 record = {"volunteer": VOLUNTEER, "erased_at": "2026-12-01T09:00:00Z", "reason": reason, "consent": self.PROOF}
                 self.assertEqual(volunteers.withdrawals([record]), {}, "the site says the deletion was its own")
@@ -1320,7 +1409,7 @@ class DamagedRecordsTest(LocalFolders):
         before = self.tsv_rows()
         folder = os.path.join(self.out, VOLUNTEER, RECORDING)
         volunteers.write_volunteers(self.out, [(folder, "v01234567_x", {"credit_name": ["Ana"]}, {"status": "accepted"}, ["s01_001"])])
-        self.assertEqual(self.tsv_rows()[1], [f"{VOLUNTEER}/{RECORDING}", "v01234567_x", "['Ana']", "", "", "", "1", "no"])
+        self.assertEqual(self.tsv_rows()[1], [f"{VOLUNTEER}/{RECORDING}", "v01234567_x", "['Ana']", "", "", "", "1"])
         with self.assertRaises(AttributeError):
             volunteers.write_volunteers(self.out, [(folder, "v01234567_x", None, {}, [])])
         self.assertEqual(self.tsv_rows()[0], before[0], "a list that cannot be made leaves the earlier one as it was")
@@ -1562,9 +1651,9 @@ class DamagedRecordsTest(LocalFolders):
         # never agreed, and nothing taken back: the site writes no such time, and nothing is to be done
         self.assertEqual(volunteers.models_taken({VOLUNTEER: consent(accepted={**self.AGREED, "models": False})}), {})
         self.assertEqual(volunteers.models_taken({VOLUNTEER: consent()}), {})
-        # given again: the time is of no account
-        again = consent(accepted={**self.AGREED, "models": True}, models_withdrawn_at="")
-        self.assertEqual(volunteers.models_taken({VOLUNTEER: again}), {})
+        # given again under the old terms: no yes of those terms counts any more, so the time stands
+        again = consent(accepted={**self.AGREED, "models": True}, models_withdrawn_at="2026-12-01T00:00:00Z")
+        self.assertEqual(volunteers.models_taken({VOLUNTEER: again}), {VOLUNTEER: datetime.datetime(2026, 12, 1, tzinfo=UTC)})
 
     def test_the_erasures_apply_when_what_the_training_gate_reads_cannot_be_read(self):
         self.download(accepted_site())
@@ -1577,7 +1666,7 @@ class DamagedRecordsTest(LocalFolders):
                 self.make_prepared()
                 site = accepted_site({f"erasures/{VOLUNTEER}.json": (record, {}), **objects})
                 with mock.patch.object(volunteers.Bucket, "from_environment", return_value=site), \
-                        mock.patch("sys.argv", ["volunteers", "download", "-o", self.out, "--for-training"]), \
+                        mock.patch("sys.argv", ["volunteers", "download", "-o", self.out, "--for-training", "--series", "s1"]), \
                         contextlib.redirect_stdout(io.StringIO()), self.assertRaises(ValueError):
                     volunteers.main()
                 self.assertFalse(os.path.exists(os.path.join(self.out, VOLUNTEER)), "their copies are deleted all the same")

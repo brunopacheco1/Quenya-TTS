@@ -1,7 +1,8 @@
 # Quenya-TTS model card
 
 A text-to-speech model that reads Quenya, Tolkien's High-elven, with Third Age pronunciation (*The Lord of the
-Rings*, Appendix E). It is IMS-Toucan's multilingual ToucanTTS model, fine-tuned on recordings of volunteers.
+Rings*, Appendix E). It is IMS-Toucan's multilingual ToucanTTS model, fine-tuned on crowdsourced speech: recordings
+that invited volunteers made for this purpose. The recordings are private and are not part of the release.
 `python -m quenya_tts.publish` prepares every release and copies this card into it, together with
 [MODEL_LICENSE.md](MODEL_LICENSE.md) and `voice.json`.
 
@@ -17,11 +18,15 @@ any volunteer whose recordings were used:
    what the model really sounds like, must also stay below the threshold for each volunteer. Otherwise the model
    is not released.
 
-A release also needs enough volunteers, with no one making most of the speech, unless every volunteer agreed
-separately to a release with so few voices. `voice.json` in the release records the voice, the highest
-similarity found by each check, how many sentences were read, how many volunteers were compared and the largest
-share of the speech. These checks lower the risk that the model sounds like a volunteer; they do not prove that
-it cannot.
+A third check, the imitation test, looks at what the model does with a sample of someone's voice. It must not imitate
+the volunteers clearly better than at least 20 people it never heard. If it does, or if the test cannot tell, the model
+is not released.
+
+A release also needs at least 5 volunteers, with no one making more than 50% of the speech. There is no exception to
+this. `voice.json` in the release records the voice, the highest similarity found by each check, the totals of the
+imitation test, how many sentences were read, how many volunteers were compared, the largest share of the speech, and the SHA-256 of the model file. It
+names no volunteer. These checks lower the risk that the model sounds like a volunteer, or imitates one; they do not
+prove that it cannot.
 
 A model still learns from every voice it hears. Given a sample of someone's voice (`--speaker`), it can imitate
 that person, as the pretrained Toucan model already can. The licence forbids doing so without their consent.
@@ -29,21 +34,29 @@ that person, as the pretrained Toucan model already can. The licence forbids doi
 ## Training data
 
 - **Volunteer recordings** made on the [Quenya Voices](https://github.com/brunopacheco1/quenya-voices) site.
-  Volunteers are invited, are 18 or older, record only their own voice, and consent to their recordings being
-  used to train a public model that anyone can use. (On the site's terms of 2026-12-19 and before, the
-  publication of a model file was a separate consent.) A reviewer accepts each recording before it is used. The
-  recordings themselves are never published.
+  Volunteers are invited, are 18 or older and record only their own voice. A reviewer accepts each recording before
+  it is used. The recordings themselves are never published.
+- **Two steps, two consents.** Step 1, before recording, is consent to training and testing, and no yes to publishing.
+  Step 2 is about one exact model file: everyone whose recordings trained it hears it read sentences they type, and
+  then says yes or no. All must say yes. One no, or no answer within 30 days, and that model is not published. A yes
+  never carries over to another model.
+- **Who is in a training.** About 14 days before the first training of each new series, the volunteers get a notice by
+  e-mail. They do not have to do anything, and they can leave their recordings out of that series. Recordings are also
+  not used when their volunteer got no notice in time, or did not answer in an earlier model test and since then has
+  not said that they can be used again.
 - **When a model is published.** The model and audio made with it are published together, and nothing made with
-  it before. Every volunteer in it must have agreed (`voice.json` says whether this is so), and the model must
-  have passed the whole release test: the two checks above, and a third, still to be built, of how well it
-  imitates a volunteer from a short sample. Three more things are needed before it is published: a data
-  protection review of the results, with a qualified opinion (the CNPD, Luxembourg's data protection authority, is
-  consulted first if the risk is still judged high); an e-mail to every volunteer in the model who still has an account, at least 30
-  days ahead, with the results, the date and how to withdraw; and a new decision to publish.
-- **When a volunteer deletes their account**, their recordings are left out of every later training, and a
-  published model that learned from them is taken off the project's pages within one month. Copies that other
-  people already hold cannot be recalled. If you hold one, and the project's page says the model was withdrawn at
-  a volunteer's request, please delete it and use the current one.
+  it before. Before any volunteer listens, the model must pass two automatic tests: the comparison of voices above,
+  and a test of whether it imitates the volunteers clearly better than people it never heard. After step 2, two
+  more things are needed: a data protection review of the results, with a qualified opinion (the CNPD, Luxembourg's
+  data protection authority, is consulted first if the risk is still judged high), and a new decision to publish.
+  The imitation test and step 2 are built, but not in use yet, and the limits of the imitation test are not confirmed.
+  Until then no model is published.
+- **When a volunteer takes their yes back**, a model that is not published yet is not published, and a published one
+  is taken off the project's pages within one month. Audio already published with it stays.
+- **When a volunteer deletes their account**, their recordings are left out of every later training. A model that
+  learned from them and is not published yet is never published, and a published one is taken off the project's
+  pages within one month. Copies that other people already hold cannot be recalled. If you hold one, and the
+  project's page says the model was withdrawn at a volunteer's request, please delete it and use the current one.
 - **Nothing else.** `quenya_tts.publish` refuses a checkpoint whose `training.json` lists other corpora. The thesis
   recordings (Atanquesta, Glǽmscrafu) are for experiments only, and are never trained together with the
   volunteers' recordings.

@@ -10,9 +10,22 @@ Every run has a time limit (--max-hours, 6 by default), enforced three times:
 `cleanup` lists and deletes any Quenya-TTS machine that is still there, in case all of that failed.
 
 The volunteer recordings go straight from the site's storage to the machine and are deleted with it. What comes
-back here is the release (artificial voice), watermarked samples, logs and training.json (which recordings the
-model heard), plus the checkpoint with --keep-checkpoint. The logs and training.json hold volunteers' ids: keep
-them private. (The checkpoint holds a volunteer's voice: keep it on an encrypted disk, never publish it.)
+back here is the release (artificial voice), the totals of its imitation test (release-test.json, also when the release
+is refused), watermarked samples, logs and training.json (which recordings the model heard, and whose they are), plus
+the checkpoint with --keep-checkpoint. The logs and training.json hold
+volunteers' ids: keep them private. (The checkpoint comes back also when the release is refused. It holds a volunteer's
+voice: keep it on an encrypted disk, never publish it.)
+
+--series names the series of trainings that was announced to the volunteers (quenya_tts.model_tests announce). No run
+starts before its first day, and whoever left their recordings out of it, got no notice in time or is paused is not
+used. When the model of a series did not get everyone's yes, --without-test <its model test> repeats the training without
+those who said no, took a yes back, are gone, or let their own time run out. Both are checked here before a machine is
+paid for, from the site's records (no recording is fetched for it), and again on the machine.
+
+--no-release trains without making a release: for a test with the maintainer's own voice only. The model is marked as
+never publishable, and volunteers agreed only to the training of models that can be published later. So the run stops
+after the download, before any training, when that holds more than one volunteer. Only the logs and training.json come
+back, plus the checkpoint with --keep-checkpoint. Nothing lifts the smallest group for a release itself.
 
 On the machine, everything the run writes is on a disk encrypted with a key that exists only in its memory (see
 cloud_run.sh). The power-off at the time limit is therefore enough to make the recordings unreadable, even if this
@@ -28,12 +41,12 @@ storage if Gcore gives you one: the download only reads. The machine trains with
 (git rev-parse HEAD), so push it first; uncommitted changes are not used. Its SSH host key is made here for each
 run and given to it at creation, so the connection is checked from the first time, not trusted on first use.
 
-    pip install gcore
+    pip install gcore boto3 cryptography
     export GCORE_API_KEY=...  GCORE_CLOUD_PROJECT_ID=...  GCORE_CLOUD_REGION_ID=...   # an EU region
     export STORAGE_ENDPOINT=...  STORAGE_REGION=...  STORAGE_ACCESS_KEY_ID=...  STORAGE_SECRET_ACCESS_KEY=...
     export STORAGE_KEY=...                                    # the site's settings (quenya-voices README)
     python -m quenya_tts.gcore flavors                                  # GPU machines and prices in the region
-    python -m quenya_tts.gcore train --ssh-key-name my-mac -o ~/quenya-runs --steps 20000 --max-hours 6
+    python -m quenya_tts.gcore train --series 2027-a --ssh-key-name my-mac -o ~/quenya-runs --max-hours 6
     python -m quenya_tts.gcore cleanup                                  # anything left? (--yes deletes it)
 """
 
@@ -56,6 +69,9 @@ DEFAULT_MAX_HOURS = 6.0
 # results back after it.
 SETUP_MINUTES = 30
 WRAP_UP_MINUTES = 20
+# ... and for the imitation test of the release, which may take quenya_tts.imitation.BUDGET_SECONDS. A test that does
+# not fit is no pass, so this time is never used for more training.
+TEST_MINUTES = 60
 API = "https://api.gcore.com"
 # What the machine needs to read and decrypt the recordings: the same settings as the site's server.
 STORAGE_SETTINGS = ("STORAGE_ENDPOINT", "STORAGE_REGION", "STORAGE_ACCESS_KEY_ID", "STORAGE_SECRET_ACCESS_KEY",
@@ -288,6 +304,11 @@ def write_run_start(output, now=None):
         json.dump({"started_at": now.astimezone(datetime.timezone.utc).isoformat(timespec="seconds")}, f)
 
 
+def reserved_minutes(no_release):
+    """How much of the time limit is not for training. Without a release there is no test of one."""
+    return SETUP_MINUTES + WRAP_UP_MINUTES + (0 if no_release else TEST_MINUTES)
+
+
 def stay_awake():
     """On a Mac, keeps it from sleeping while this process runs."""
     if sys.platform == "darwin":
@@ -302,11 +323,20 @@ def train(args, client):
         sys.exit("--watchdog needs GCORE_WATCHDOG_API_KEY (a second API key, with the fewest rights Gcore "
                  "allows and an expiry date within a day).")
     commit = local_commit()
-    # the run ends with a release, which is refused without the licence's text: better to know before paying
-    from quenya_tts.publish import licence_problem
-    problem = licence_problem()
+    if not args.no_release:
+        # the run ends with a release, which is refused without the licence's text, and without the outsiders of the
+        # imitation test: better to know before paying
+        from quenya_tts.imitation import controls_file_problem
+        from quenya_tts.publish import licence_problem
+        problem = licence_problem() or controls_file_problem()
+        if problem:
+            sys.exit(f"No machine was created: {problem}. The run ends with a release, which would be refused.")
+    # the same for the volunteers: the download on the machine asks all of this again
+    from quenya_tts.volunteers import BUCKET, Bucket, training_problem
+    problem = training_problem(Bucket.from_environment(BUCKET), args.series, args.without_test,
+                               args.no_release)
     if problem:
-        sys.exit(f"No machine was created: {problem}. The run ends with a release, which would be refused.")
+        sys.exit(f"No machine was created: no training is allowed for the series {args.series}: {problem}.")
     region = client.cloud.regions.get(client.cloud_region_id)
     if not in_eu(region.country):
         sys.exit(f"{region.display_name} ({region.country}) is outside the European Union: volunteer recordings "
@@ -349,10 +379,10 @@ def run_on(machine, args, client, deadline, output, tmp, commit):
     remaining = deadline - time.time()
     settings = {
         "BRANCH": args.branch, "COMMIT": commit, "STEPS": args.steps, "BATCH_SIZE": args.batch_size,
-        "TRAIN_SECONDS": max(60, int(remaining - (SETUP_MINUTES + WRAP_UP_MINUTES) * 60)),
+        "TRAIN_SECONDS": max(60, int(remaining - reserved_minutes(args.no_release) * 60)),
         "KEEP_CHECKPOINT": int(args.keep_checkpoint),
-        "SMALL_GROUP_CONSENT": int(args.small_group_consent),
-        "FOR_MODELS": int(args.for_models),
+        "NO_RELEASE": int(args.no_release),
+        "SERIES": args.series, "WITHOUT_TEST": args.without_test or "",
     }
     with open(RUN_SCRIPT, encoding="utf8") as f:
         script = f.read()
@@ -410,6 +440,12 @@ def main():
     run = commands.add_parser("train", help="create a machine, train, copy the results back, delete the machine")
     run.add_argument("--ssh-key-name", required=True, help="the name of your SSH key in Gcore (Cloud > SSH keys)")
     run.add_argument("-o", "--output", required=True, help="where the results go (a dated folder inside it)")
+    run.add_argument("--series", required=True, metavar="NAME",
+                     help="the series of trainings that was announced to the volunteers (quenya_tts.model_tests announce): "
+                          "refused before its first day, and without the recordings of those who left it")
+    run.add_argument("--without-test", metavar="TEST",
+                     help="repeat the training of this model test: the same recordings, without everyone who said no, "
+                          "took their yes back or let their own time run out")
     run.add_argument("--max-hours", type=float, default=DEFAULT_MAX_HOURS,
                      help="hard time limit for the whole run, machine included")
     run.add_argument("--steps", type=int, default=20000)
@@ -420,14 +456,14 @@ def main():
     run.add_argument("--user", default="ubuntu", help="SSH user of the image")
     run.add_argument("--branch", default="ToucanTTS",
                      help="Quenya-TTS branch to clone; the machine trains with this checkout's commit (push it first)")
-    run.add_argument("--small-group-consent", action="store_true",
-                     help="release although fewer volunteers than the site's minimum are in the model: only when "
-                          "every one of them agreed separately to that (in a test with your own voice only, you)")
-    run.add_argument("--for-models", action="store_true",
-                     help="train only on volunteers who agreed to the publication of the models themselves: for a "
-                          "model whose file is to be published")
+    run.add_argument("--no-release", action="store_true",
+                     help="a test with your own voice only: train without making a release. Refused when the "
+                          "download holds more than one volunteer. The model is marked as never publishable, and no "
+                          "reading of it is made. Only the logs and training.json come back, and the checkpoint "
+                          "with --keep-checkpoint")
     run.add_argument("--keep-checkpoint", action="store_true",
-                     help="also copy best.pt back (it holds a volunteer's voice: keep it private)")
+                     help="also copy best.pt back, even when the release is refused (it holds a volunteer's voice: "
+                          "keep it private, and never publish it)")
     run.add_argument("--watchdog", action="store_true",
                      help="let the machine also delete itself at the time limit (needs GCORE_WATCHDOG_API_KEY). "
                           "Optional: the power-off at the limit already makes the recordings unreadable. The key is "
@@ -436,8 +472,12 @@ def main():
     clean = commands.add_parser("cleanup", help="list Quenya-TTS machines that are still there")
     clean.add_argument("--yes", action="store_true", help="delete them")
     args = parser.parse_args()
-    if getattr(args, "max_hours", 1) <= (SETUP_MINUTES + WRAP_UP_MINUTES) / 60:
-        parser.error(f"--max-hours must leave time for training after {SETUP_MINUTES + WRAP_UP_MINUTES} min of setup")
+    if args.command == "train" and args.no_release and args.without_test:
+        parser.error("--without-test repeats a training for a release: it does not go with --no-release")
+    if args.command == "train" and not args.max_hours > reserved_minutes(args.no_release) / 60:
+        kept = "the setup and the results" if args.no_release else "the setup, the imitation test and the results"
+        parser.error("--max-hours must leave time for training: "
+                     f"{reserved_minutes(args.no_release)} min are kept for {kept}")
 
     from gcore import Gcore
     client = Gcore()

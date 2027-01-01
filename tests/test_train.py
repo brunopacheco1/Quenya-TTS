@@ -28,7 +28,8 @@ class CheckCorporaTest(unittest.TestCase):
     def mark(self, at, **extra):
         os.makedirs(os.path.dirname(self.gate), exist_ok=True)
         with open(self.gate, "w", encoding="utf8") as f:
-            json.dump({"at": at, "accepted_minutes": 61.0, **extra}, f)
+            json.dump({"at": at, "accepted_minutes": 61.0, "series": "s1",
+                       "series_starts_at": "2026-12-01T00:00:00.000+00:00", **extra}, f)
 
     def test_the_recordings_of_the_gated_download_are_noted_with_the_model(self):
         self.assertIsNone(gate_recordings(["Glaemscrafu"]), "other corpora have none")
@@ -36,6 +37,10 @@ class CheckCorporaTest(unittest.TestCase):
         self.mark("2026-12-03T11:00:00+00:00", recordings=["v01234567_r1", "v89abcdef_r2"])
         first = gate_recordings(["Volunteers", "Glaemscrafu"])
         self.assertEqual(first, ["v01234567_r1", "v89abcdef_r2"])
+        self.assertIsNone(train.gate_volunteers(["Glaemscrafu"]), "other corpora have none")
+        self.assertEqual(train.gate_volunteers(["Volunteers"]), [], "a mark from before the ids were noted")
+        self.mark("2026-12-03T11:00:00+00:00", volunteer_ids=["0123456789abcdef"])
+        self.assertEqual(train.gate_volunteers(["Volunteers"]), ["0123456789abcdef"])
 
         model = os.path.join(self.tmp.name, "model")
         os.makedirs(model)
@@ -61,6 +66,21 @@ class CheckCorporaTest(unittest.TestCase):
         self.mark("2026-12-02T11:00:00+00:00")  # 25 hours before: the site's notice says a day at most
         self.assertIn("older than 24 hours", check_corpora(["Volunteers"], now=NOW))
 
+    def test_the_mark_must_name_a_series_that_could_start_before_the_download(self):
+        at = "2026-12-03T11:00:00+00:00"
+        self.mark(at)
+        self.assertIsNone(check_corpora(["Volunteers"], now=NOW))
+        self.assertEqual(train.gate_series(["Volunteers"]), "s1")
+        self.assertIsNone(train.gate_series(["Glaemscrafu"]))
+        for wrong in ({"series": None}, {"series": ""}, {"series": 1}, {"series_starts_at": None}, {"series_starts_at": "soon"},
+                      {"series_starts_at": "2026-12-03T11:00:01Z"}, {"series_starts_at": "2026-12-03"},
+                      {"series_starts_at": "2026-12-03T10:59:59"}, {"series_starts_at": 5}):
+            self.mark(at, **wrong)
+            self.assertIn("names no series of trainings", check_corpora(["Volunteers"], now=NOW) or "", wrong)
+        with open(self.gate, "w", encoding="utf8") as f:
+            json.dump({"at": at}, f)  # a mark without a series
+        self.assertIn("announced to the volunteers", check_corpora(["Volunteers"], now=NOW))
+
     def test_an_unreadable_mark_is_refused(self):
         os.makedirs(os.path.dirname(self.gate))
         with open(self.gate, "w", encoding="utf8") as f:
@@ -75,13 +95,13 @@ class CheckCorporaTest(unittest.TestCase):
         self.assertEqual(gate_time(["Volunteers"]), "2026-12-03T11:00:00+00:00")
 
     def test_refuses_the_volunteers_corpus_together_with_any_other_corpus(self):
-        # the volunteers' consent covers training a public model only, and such a model is never published
+        # the volunteers consented to training so that a model can be published, and such a model never is
         self.mark("2026-12-03T11:00:00+00:00")
         for corpora in (["Volunteers", "Glaemscrafu"], ["Atanquesta", "Volunteers"],
                         ["Volunteers", "Atanquesta", "Glaemscrafu"], ["Volunteers", "Mine"]):
             refused = check_corpora(corpora, now=NOW)
             self.assertIn("never trained together", refused)
-            self.assertIn("consent covers training a public model only", refused)
+            self.assertIn("consented to training so that a model can be published later", refused)
         self.assertIsNone(check_corpora(["Volunteers"], now=NOW))
         self.assertIsNone(check_corpora(["Atanquesta", "Glaemscrafu"], now=NOW), "the thesis corpora alone stay allowed")
 
@@ -100,6 +120,111 @@ class CheckCorporaTest(unittest.TestCase):
         self.assertIn("outside service", check_corpora(["Volunteers"], wandb=True, now=NOW))
 
 
+class NoReleaseTest(unittest.TestCase):
+    """A training for a test leaves a mark that nothing takes away."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+
+    def info(self, folder, **options):
+        """Notes one more training in this folder, and returns what its training.json says then."""
+        path = os.path.join(self.tmp.name, folder)
+        os.makedirs(path, exist_ok=True)
+        write_training_info(path, ["Volunteers"], True, ["vaaaaaaaa_r1"], {"vaaaaaaaa": 60.0}, **options)
+        return train.read_info(path)
+
+    def test_the_mark_is_written_and_stays(self):
+        self.assertNotIn("never_publish", self.info("normal"))
+        test = self.info("test", no_release=True)
+        self.assertIs(test["never_publish"], True)
+        self.assertIs(self.info("test")["never_publish"], True, "a later training in that folder keeps it")
+        self.assertIs(self.info("from-the-test", base=test)["never_publish"], True, "and so does one from its checkpoint")
+        self.assertIs(self.info("normal", no_release=True)["never_publish"], True)
+        # a mark that somebody changed into something odd still counts
+        self.assertIs(self.info("odd", base={**test, "never_publish": "no"})["never_publish"], True)
+
+    def test_publish_refuses_what_it_marks(self):
+        from quenya_tts.publish import release_problem
+        self.assertIsNone(release_problem(self.info("normal")))
+        self.assertIn("can never be published", release_problem(self.info("test", no_release=True)))
+
+    def test_a_test_is_for_one_volunteer_only(self):
+        a, b = "a" * 16, "b" * 16
+        self.assertIsNone(train.no_release_problem({a}))
+        self.assertIn("recordings of 2 volunteers", train.no_release_problem({a, b}))
+        self.assertIn("unknown whose recordings", train.no_release_problem(set()))
+        # the full id, the recording's name and the clip's name are the same person
+        self.assertEqual(train.voices_heard(
+            [{"volunteer_ids": [a], "recordings": ["vaaaaaaaa_r1"]}, {"volunteer_recordings": ["vaaaaaaaa_r2"]}, None],
+            ["/c/vaaaaaaaa_r1_s01_001.wav"]), {"aaaaaaaa"})
+        # each of the lists alone can name a second one
+        for infos, clips in (([{"volunteer_ids": [a, b]}], ()), ([{"recordings": ["vaaaaaaaa_r1", "vbbbbbbbb_r1"]}], ()),
+                             ([{"volunteer_ids": [a]}, {"volunteer_recordings": ["vbbbbbbbb_r1"]}], ()),
+                             ([{"volunteer_ids": [a]}], ["/c/vbbbbbbbb_r1_s01_001.wav"])):
+            self.assertEqual(train.voices_heard(infos, clips), {"aaaaaaaa", "bbbbbbbb"})
+
+    def start(self, volunteers, *options, clips=None):
+        """What main() says when it is started on the recordings of these volunteers, or "went on"."""
+        corpus = os.path.join(self.tmp.name, "corpora", "Volunteers")
+        os.makedirs(corpus, exist_ok=True)
+        with open(os.path.join(corpus, "training-allowed.json"), "w", encoding="utf8") as f:
+            json.dump({"at": datetime.datetime.now(UTC).isoformat(), "volunteer_ids": volunteers, "series": "s1",
+                       "series_starts_at": "2026-12-01T00:00:00Z",
+                       "recordings": [f"v{volunteer[:8]}_r1" for volunteer in volunteers]}, f)
+        with open(os.path.join(corpus, "transcript.txt"), "w", encoding="utf8") as f:
+            f.writelines(f"v{volunteer[:8]}_r1_s01_001.wav|Namárië\n" for volunteer in clips or volunteers)
+
+        class WentOn(Exception):
+            pass
+        stderr = io.StringIO()
+        with mock.patch.dict(os.environ, {"QUENYA_CORPORA_DIR": os.path.join(self.tmp.name, "corpora")}), \
+                mock.patch("sys.argv", ["train", "--model_dir", os.path.join(self.tmp.name, "new"), *options]), \
+                mock.patch("quenya_tts.toucan.QuenyaPhonemizer", side_effect=WentOn), mock.patch("sys.stderr", stderr):
+            try:
+                train.main()
+            except WentOn:
+                return "went on"
+            except SystemExit:
+                return stderr.getvalue()
+
+    def test_main_refuses_a_test_with_more_than_one_volunteer(self):
+        a, b = "a" * 16, "b" * 16
+        self.assertEqual(self.start([a, b]), "went on", "a model that can be published later")
+        self.assertEqual(self.start([a], "--no-release"), "went on")
+        self.assertIn("recordings of 2 volunteers", self.start([a, b], "--no-release"))
+        self.assertIn("recordings of 2 volunteers", self.start([a], "--no-release", clips=[a, b]))
+        # what a checkpoint heard counts too, and its mark works without the option
+        self.info("heard-a")
+        self.info("test-a", no_release=True)
+        for folder, options in (("heard-a", ["--no-release"]), ("test-a", [])):
+            checkpoint = ["--resume_checkpoint", os.path.join(self.tmp.name, folder, "best.pt"), *options]
+            self.assertEqual(self.start([a], *checkpoint), "went on")
+            self.assertIn("recordings of 2 volunteers", self.start([b], *checkpoint))
+        # and so does a model folder with the mark
+        self.info("new", no_release=True)
+        self.assertEqual(self.start([a]), "went on")
+        self.assertIn("recordings of 2 volunteers", self.start([b]))
+
+    def test_main_refuses_to_go_on_from_a_model_that_heard_someone_who_is_left_out_now(self):
+        a, b = "a" * 16, "b" * 16
+        path = os.path.join(self.tmp.name, "both")
+        os.makedirs(path)
+        write_training_info(path, ["Volunteers"], True, ["vaaaaaaaa_r1", "vbbbbbbbb_r1"], {}, volunteer_ids=[a, b])
+        checkpoint = ["--resume_checkpoint", os.path.join(path, "best.pt")]
+        self.assertEqual(self.start([a, b], *checkpoint), "went on")
+        self.assertIn("heard 1 recordings that are not in this download", self.start([a], *checkpoint))
+        self.assertIn("heard 1 recordings that are not in this download", self.start([a], "--model_dir", path))
+        self.assertEqual(self.start([a, b], "--model_dir", path), "went on")
+        self.assertEqual(self.start([a]), "went on", "from the pretrained model")
+
+    def test_a_test_gets_a_folder_of_its_own(self):
+        names = {train.model_folder("Models", public, no_release)
+                 for public in (True, False) for no_release in (True, False)}
+        self.assertEqual({os.path.basename(name) for name in names},
+                         {"ToucanTTS_Quenya", "ToucanTTS_Quenya_no_release", "ToucanTTS_Quenya_experimental"})
+
+
 class WhatTheModelHeardTest(unittest.TestCase):
 
     def setUp(self):
@@ -113,6 +238,15 @@ class WhatTheModelHeardTest(unittest.TestCase):
             with open(os.path.join(path, "training.json"), "w", encoding="utf8") as f:
                 json.dump(info, f)
         return path
+
+    def test_the_full_ids_of_the_volunteers_are_kept_over_all_runs(self):
+        a, b, c = "a" * 16, "b" * 16, "c" * 16
+        base = {"corpora": ["Volunteers"], "public": True, "runs": [], "volunteer_recordings": ["vaaaaaaaa_r1"],
+                "volunteer_ids": [a]}
+        model = self.folder("model")
+        write_training_info(model, ["Volunteers"], True, ["vbbbbbbbb_r1"], {}, base, volunteer_ids=[b])
+        write_training_info(model, ["Volunteers"], True, ["vcccccccc_r1"], {}, volunteer_ids=[c, b])
+        self.assertEqual(train.read_info(model)["volunteer_ids"], [a, b, c], "everyone the weights heard is to be asked")
 
     def test_a_training_that_starts_from_a_checkpoint_takes_over_what_it_heard(self):
         from quenya_tts.train import base_info
@@ -243,12 +377,14 @@ class WhatTheModelHeardTest(unittest.TestCase):
 
     def test_each_run_notes_when_its_recordings_were_fetched(self):
         model = self.folder("dated")
-        write_training_info(model, ["Volunteers"], True, ["vaaaaaaaa_r1"], {"vaaaaaaaa": 10.0}, None, "2026-12-12T09:00:00+00:00")
+        write_training_info(model, ["Volunteers"], True, ["vaaaaaaaa_r1"], {"vaaaaaaaa": 10.0}, None, "2026-12-12T09:00:00+00:00",
+                            series="s1")
         write_training_info(model, ["Glaemscrafu"], False)
         with open(os.path.join(model, "training.json"), encoding="utf8") as f:
             runs = json.load(f)["runs"]
         self.assertEqual(runs[0]["downloaded_at"], "2026-12-12T09:00:00+00:00")
         self.assertNotIn("downloaded_at", runs[1])
+        self.assertEqual([run.get("series") for run in runs], ["s1", None])
 
     def test_a_checkpoint_that_does_not_say_what_it_heard_is_refused(self):
         from quenya_tts.train import base_info
