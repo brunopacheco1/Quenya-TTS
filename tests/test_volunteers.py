@@ -159,7 +159,7 @@ def recording_json(**extra):
 
 
 # a series of trainings that includes everyone, with all their recordings (tests/test_model_tests.py has the real ones)
-EVERYONE = types.SimpleNamespace(name="s1", record={"closes_at": "2026-11-30T00:00:00.000+00:00"},
+EVERYONE = types.SimpleNamespace(name="s1", record={"starts_at": "2026-11-30T00:00:00.000+00:00"},
                                  problem=lambda volunteer: None, uses=lambda volunteer, recording: True)
 
 
@@ -419,7 +419,7 @@ class GateTest(LocalFolders):
                       (os.path.join(self.out, VOLUNTEER, RECORDING), "v01234567_r1", {}, {}, [])]
         path = volunteers.write_gate(self.out, now, 3630, downloaded, EVERYONE)
         with open(path, encoding="utf8") as f:
-            self.assertEqual(json.load(f), {"series": "s1", "series_closed_at": "2026-11-30T00:00:00.000+00:00",
+            self.assertEqual(json.load(f), {"series": "s1", "series_starts_at": "2026-11-30T00:00:00.000+00:00",
                                             "at": "2026-12-01T00:00:00+00:00", "accepted_minutes": 60.5,
                                             "recordings": ["v01234567_r1", "v01234567_r2"],
                                             "volunteer_ids": [VOLUNTEER]})

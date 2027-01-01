@@ -26,6 +26,9 @@ UTC = datetime.timezone.utc
 # both places, or the two programs could disagree on what may be published.
 CASES = os.path.join(HERE, "model-test-cases.json")
 CASES_SHA256 = "1a330da64bea99c4d0453ff34f03b02ff071d1057ae10c6b8c604123a79e46e4"
+# The same for whose recordings are paused: test/pause-cases.json in quenya-voices.
+PAUSE_CASES = os.path.join(HERE, "pause-cases.json")
+PAUSE_CASES_SHA256 = "ebc461c7b096d4bf192a5bd1f5f123677ee638f45f27066dcab93efa309499af"
 
 
 def day(month, number, hour=6):
@@ -77,22 +80,44 @@ class VerdictTest(unittest.TestCase):
             self.assertNotEqual(changed(change), "yes", number)
 
 
+class PauseTest(unittest.TestCase):
+
+    def test_every_case_as_on_the_site(self):
+        with open(PAUSE_CASES, "rb") as f:
+            raw = f.read()
+        self.assertEqual(hashlib.sha256(raw).hexdigest(), PAUSE_CASES_SHA256)
+        cases, volunteer = json.loads(raw)["cases"], "1" * 16
+        self.assertEqual({case["paused"] for case in cases}, {True, False})
+        for case in cases:
+            for answers in (list, reversed):  # in any order
+                objects = {}
+                for name, test in case["tests"].items():
+                    place = f"volunteers/{volunteer}/model-tests/{name}"
+                    objects.update({f"{place}/invited.json": test["invited"], f"{place}/mails.json": test["mails"],
+                                    f"model-tests/{name}-closed.json": test["closed"]})
+                    objects.update({f"{place}/answers/{i}.json": one for i, one in enumerate(answers(test["answers"]))})
+                bucket = storage.bucket_with({key: (value, {}) for key, value in objects.items() if value is not None})
+                with self.subTest(case=case["name"]):
+                    self.assertIs(model_tests.is_paused(bucket, volunteer, case["erasure"], volunteers.parse_time(case["now"])),
+                                  case.get("paused_in_tools", case["paused"]))
+
+
 class Site(storage.LocalFolders):
     """
     A site with six volunteers, each with one accepted recording of 20 seconds, and what it writes for them: the first
-    is ONE. They were asked about the series s1 from 4 to 18 January 2027; its model was tested from 23 January to 22
-    February.
+    is ONE. The series s1 was announced on 4 January 2027 and could start on 18 January; its model was tested from 23
+    January to 22 February.
     """
 
-    ASKED, TRAINED, OPENED, TESTED, OVER = day(1, 4), day(1, 20), day(1, 22), day(1, 23), day(2, 23)
+    ANNOUNCED, TRAINED, OPENED, TESTED, OVER = day(1, 4), day(1, 20), day(1, 22), day(1, 23), day(2, 23)
     PEOPLE = [f"{number}" * 16 for number in range(1, 7)]
     ONE = PEOPLE[0]
 
     def setUp(self):
         super().setUp()
         self.bucket = storage.bucket_with({})
-        self.put("stats/rules.json", {"consent_minimum_version": "2026-12-31", "recording_wait_days": 30,
-                                      "minimum_volunteers": 5, "maximum_share_percent": 50, "include_me_days": 14})
+        self.put("stats/rules.json", {"consent_minimum_version": "2027-01-01", "recording_wait_days": 30,
+                                      "minimum_volunteers": 5, "maximum_share_percent": 50, "training_notice_days": 14})
         self.put("stats/milestones.json", {"minimum_reached_at": "2026-11-15T00:00:00Z", "minimum_minutes": 1,
                                            "training_wait_days": 30})
         path = os.path.join(self.tmp.name, "line.wav")
@@ -101,7 +126,7 @@ class Site(storage.LocalFolders):
             self.line = f.read()
         for volunteer in self.PEOPLE:
             self.put(f"volunteers/{volunteer}/consent.json", storage.consent(
-                consent_version="2026-12-31", accepted_at="2026-12-31T10:00:00Z", credit_name=f"Name of {volunteer}"))
+                consent_version="2027-01-01", accepted_at="2027-01-01T10:00:00Z", credit_name=f"Name of {volunteer}"))
             self.record(volunteer, "r1")
         confirmed = mock.patch.object(imitation, "STATUS", "confirmed")
         confirmed.start()
@@ -133,24 +158,35 @@ class Site(storage.LocalFolders):
         parts of names that are still there).
         """
         self.put(f"erasures/{volunteer}.json", {"volunteer": volunteer, "erased_at": model_tests.stamp(at),
-                                               "reason": reason, "consent": {"consent_version": "2026-12-31", **proof}})
+                                               "reason": reason, "consent": {"consent_version": "2027-01-01", **proof}})
         for key in self.keys(f"/{volunteer}/"):
             if not any(part in key for part in keeps):
                 self.bucket.delete(key)
 
     # what people and the site do
 
-    def include(self, volunteer, answer="in", at=None, series="s1"):
-        at = model_tests.stamp(at or self.ASKED + datetime.timedelta(days=2))
-        self.put(f"volunteers/{volunteer}/trainings/{series}/{at.replace(':', '-')}.json", {"answer": answer, "at": at})
+    def choose(self, volunteer, choice="out", at=None, series="s1"):
+        at = model_tests.stamp(at or self.ANNOUNCED + datetime.timedelta(days=2))
+        self.put(f"volunteers/{volunteer}/trainings/{series}/{at.replace(':', '-')}.json", {"choice": choice, "at": at})
 
-    def ask(self, answers=None, series="s1"):
-        """The question of a series, with these answers: {volunteer: answer}, or everybody says "in"."""
-        record = model_tests.ask(self.bucket, series, self.ASKED)
-        for volunteer, answer in (dict.fromkeys(self.PEOPLE, "in") if answers is None else answers).items():
-            self.put(f"volunteers/{volunteer}/trainings/{series}/mails.json", {"asked_at": model_tests.stamp(self.ASKED)})
-            self.include(volunteer, answer, series=series)
+    def notify(self, volunteer, at=None, series="s1"):
+        self.put(f"volunteers/{volunteer}/trainings/{series}/mails.json", {
+            "notified_at": model_tests.stamp(at or self.ANNOUNCED)})
+
+    def announce(self, people=None, series="s1", at=None):
+        """A series, with the notice to these people, or to everybody. Nobody has to do anything."""
+        record = model_tests.announce(self.bucket, series, at or self.ANNOUNCED)
+        for volunteer in self.PEOPLE if people is None else people:
+            self.notify(volunteer, at, series)
         return record
+
+    def silent(self, test="t1", closes=day(1, 10), closed=day(1, 10, 7), volunteer=None):
+        """A model test of another series in which this person (ONE) never answered."""
+        place = f"volunteers/{volunteer or self.ONE}/model-tests/{test}/"
+        self.put(f"{place}invited.json", {"test": test, "series": "s0", "opened_at": "2027-01-02T06:00:00Z"})
+        self.put(f"{place}mails.json", {"opened_at": "2027-01-02T06:00:00Z", "closes_at": model_tests.stamp(closes),
+                                        **({"closed_at": model_tests.stamp(closed)} if closed else {})})
+        return place
 
     def mail(self, test, **changes):
         for volunteer in model_tests.invitations(self.bucket).get(test, []):
@@ -244,114 +280,215 @@ class Site(storage.LocalFolders):
         return 0, printed.getvalue()
 
 
-class IncludeMeTest(Site):
+class NoticeTest(Site):
 
-    def test_a_question_is_open_for_as_long_as_the_site_says(self):
-        record = model_tests.ask(self.bucket, "2027-a", self.ASKED)
+    def why(self, volunteer, now=None, trained_at=None, series="s1"):
+        return model_tests.why_not(self.bucket, volunteer, self.get(f"trainings/{series}.json"), now or self.TRAINED, trained_at)
+
+    def said(self, place, answer, at, **more):
+        self.put(f"{place}answers/{at if isinstance(at, str) else model_tests.stamp(at)}.json", {
+            "answer": answer, "at": at if isinstance(at, str) else model_tests.stamp(at), **more})
+
+    def test_a_series_starts_as_long_after_the_announcement_as_the_site_says(self):
+        record = model_tests.announce(self.bucket, "2027-a", self.ANNOUNCED)
         self.assertEqual(record, {"series": "2027-a", "opened_at": "2027-01-04T06:00:00.000+00:00",
-                                  "closes_at": "2027-01-18T06:00:00.000+00:00"})
+                                  "starts_at": "2027-01-18T06:00:00.000+00:00"})
         self.assertEqual(self.get("trainings/2027-a.json"), record)
-        self.refused("already asked about", model_tests.ask, self.bucket, "2027-a", day(3, 1))
+        self.refused("was announced already", model_tests.announce, self.bucket, "2027-a", day(3, 1))
         self.assertEqual(self.get("trainings/2027-a.json"), record)
-        # the question went missing, and the answers are there: they were to another question
-        self.include(self.ONE, series="old")
-        self.refused("answers for a series", model_tests.ask, self.bucket, "old", self.ASKED)
+        # the record of the series went missing, and those of the volunteers are there: they were about another one
+        self.notify(self.ONE, series="old")
+        self.refused("records of a series", model_tests.announce, self.bucket, "old", self.ANNOUNCED)
 
     def test_the_names_the_site_takes(self):
         for name in ("", "a/b", "../x", ".a", "a b", "é", "a" * 72, "a\n"):
-            self.refused("cannot be the name of a series", model_tests.ask, self.bucket, name, self.ASKED)
-        longest = model_tests.ask(self.bucket, "a" * 71, self.ASKED)["series"]
+            self.refused("cannot be the name of a series", model_tests.announce, self.bucket, name, self.ANNOUNCED)
+        longest = model_tests.announce(self.bucket, "a" * 71, self.ANNOUNCED)["series"]
         self.assertTrue(model_tests.NAME.fullmatch(f"{longest}-1a2b3c4d"))
         self.assertEqual(len(self.keys("trainings/")), 1)
 
-    def test_no_question_while_the_site_does_not_say_for_how_long(self):
+    def test_nothing_is_announced_while_the_site_does_not_say_how_long_before(self):
         for days in (None, 13, "14", 14.0, True):
-            self.put("stats/rules.json", {"include_me_days": days})
-            self.refused("include_me_days", model_tests.ask, self.bucket, "s1", self.ASKED)
+            self.put("stats/rules.json", {"training_notice_days": days})
+            self.refused("training_notice_days", model_tests.announce, self.bucket, "s1", self.ANNOUNCED)
         self.bucket.delete("stats/rules.json")
-        self.refused("include_me_days", model_tests.ask, self.bucket, "s1", self.ASKED)
+        self.refused("training_notice_days", model_tests.announce, self.bucket, "s1", self.ANNOUNCED)
         self.assertEqual(self.keys("trainings/"), [])
-        self.put("stats/rules.json", {"include_me_days": 21})
-        self.assertEqual(model_tests.ask(self.bucket, "s1", self.ASKED)["closes_at"], "2027-01-25T06:00:00.000+00:00")
+        self.put("stats/rules.json", {"training_notice_days": 21})
+        self.assertEqual(model_tests.announce(self.bucket, "s1", self.ANNOUNCED)["starts_at"], "2027-01-25T06:00:00.000+00:00")
 
-    def test_which_answer_counts(self):
-        record = self.ask({})
-        closes = day(1, 18)
-        before, late = closes - datetime.timedelta(milliseconds=1), closes
-        for answers, result in (
-                ([], None), ([("in", day(1, 5))], "in"), ([("out", day(1, 5))], "out"),
-                ([("in", day(1, 5)), ("out", day(1, 6))], "out"), ([("out", day(1, 5)), ("in", day(1, 6))], "in"),
-                ([("in", before)], "in"), ([("in", late)], None), ([("out", day(1, 5)), ("in", late)], "out"),
-                ([("in", day(1, 5)), ("out", late)], "out"), ([("maybe", day(1, 5))], "out")):
-            for key in self.keys(f"/{self.ONE}/trainings/"):
+    def test_which_choice_counts(self):
+        self.announce()
+        starts = day(1, 18)
+        before = starts - datetime.timedelta(milliseconds=1)
+        for choices, reason in (
+                ([], None), ([("out", day(1, 5))], "left"), ([("out", day(1, 5)), ("in", day(1, 6))], None),
+                ([("in", day(1, 5)), ("out", day(1, 6))], "left"), ([("out", day(1, 5)), ("in", before)], None),
+                ([("out", day(1, 5)), ("in", starts)], "left"), ([("out", starts)], "left"), ([("out", day(1, 25))], "left"),
+                ([("out", day(1, 5)), ("in", day(1, 6)), ("out", day(1, 25))], "left"), ([("maybe", day(1, 5))], "left")):
+            for key in self.keys(f"/{self.ONE}/trainings/s1/2027"):
                 self.bucket.delete(key)
-            for answer, at in answers:
-                self.include(self.ONE, answer, at)
-            self.assertEqual(model_tests.training_answer(self.bucket, self.ONE, record), result, answers)
-        place = f"volunteers/{self.ONE}/trainings/s1/"
-        # the same time twice, or no readable time: not a yes
-        self.include(self.ONE, "in", day(1, 6))
-        self.put(f"{place}second.json", {"answer": "out", "at": model_tests.stamp(day(1, 6))})
-        self.assertEqual(model_tests.training_answer(self.bucket, self.ONE, record), "out")
-        self.include(self.ONE, "in", day(1, 7))
-        self.assertEqual(model_tests.training_answer(self.bucket, self.ONE, record), "in")
-        self.put(f"{place}undated.json", {"answer": "out"})
-        self.assertEqual(model_tests.training_answer(self.bucket, self.ONE, record), "out")
-        # an answer from before a deletion is over with it, also while the storage still holds it
-        self.bucket.delete(f"{place}undated.json")
-        self.put(f"erasures/{self.ONE}.json", {"volunteer": self.ONE, "erased_at": "2027-01-01T00:00:00Z",
-                                              "written_at": "2027-01-08T00:00:00Z"})
-        self.assertIsNone(model_tests.training_answer(self.bucket, self.ONE, record))
-        self.include(self.ONE, "in", day(1, 9))
-        self.assertEqual(model_tests.training_answer(self.bucket, self.ONE, record), "in")
-
-    def test_a_no_under_a_later_series_takes_an_earlier_yes_back(self):
-        # the site stores "taken back" under the latest series; the training of an earlier one may still be repeated
-        record = self.ask()
-        self.put("trainings/s2.json", {"series": "s2", "opened_at": "2027-03-01T06:00:00Z", "closes_at": "2027-03-15T06:00:00Z"})
-        look = lambda: model_tests.training_answer(self.bucket, self.ONE, record)
-        self.put(f"volunteers/{self.ONE}/trainings/s2/mails.json", {"asked_at": "2027-03-01T06:00:00Z"})
-        self.assertEqual(look(), "in", "silence about another series says nothing about this one")
-        self.include(self.ONE, "in", day(3, 2), series="s2")
-        self.assertEqual(look(), "in")
-        self.include(self.ONE, "out", day(4, 1), series="s2")
-        self.assertEqual(look(), "out")
-        self.include(self.ONE, "in", day(4, 2), series="s2")  # after s2 closed: it does not count, so the no still stands
-        self.assertEqual(look(), "out")
-        for key in self.keys(f"/{self.ONE}/trainings/s2/"):
+            for choice, at in choices:
+                self.choose(self.ONE, choice, at)
+            self.assertEqual(self.why(self.ONE), reason, choices)
+        for key in self.keys(f"/{self.ONE}/trainings/s1/2027"):
             self.bucket.delete(key)
-        self.include(self.ONE, "out", day(3, 2), series="s2")
-        self.include(self.ONE, "in", day(3, 3), series="s2")
-        self.assertEqual(look(), "in", "they changed that no while the question was open")
-        self.bucket.delete("trainings/s2.json")
-        self.assertEqual(look(), "out", "without the question, nothing shows that the later yes was in time")
-        self.include(self.PEOPLE[1], "out", day(1, 3), series="s0")
-        self.assertEqual(model_tests.training_answer(self.bucket, self.PEOPLE[1], record), "in", "an older no is over")
+        place = f"volunteers/{self.ONE}/trainings/s1/"
+        # the same time twice, or no readable time: they left
+        self.choose(self.ONE, "in", day(1, 6))
+        self.put(f"{place}second.json", {"choice": "out", "at": model_tests.stamp(day(1, 6))})
+        self.assertEqual(self.why(self.ONE), "left")
+        self.choose(self.ONE, "in", day(1, 7))
+        self.assertIsNone(self.why(self.ONE))
+        for undated in ({"choice": "out"}, {"choice": "in", "at": "soon"}):
+            self.put(f"{place}undated.json", undated)
+            self.assertEqual(self.why(self.ONE), "left")
 
-    def test_asked_says_numbers_and_nobody(self):
-        answers = dict.fromkeys(self.PEOPLE[:4], "in")
-        self.ask({**answers, self.PEOPLE[4]: "out"})
-        code, printed = self.command(model_tests, "asked", "--series", "s1", now=day(1, 10))
+    def test_a_choice_is_about_one_series_only(self):
+        self.announce()
+        self.announce(series="s2", at=day(3, 1))
+        self.choose(self.ONE, "out", day(3, 2), series="s2")
+        self.choose(self.PEOPLE[1], "out")
+        self.assertEqual([self.why(one, day(3, 20), series="s2") for one in self.PEOPLE[:2]], ["left", None])
+        self.assertEqual([self.why(one, day(3, 20)) for one in self.PEOPLE[:2]], [None, "left"])
+
+    def test_who_got_the_notice_in_time(self):
+        self.announce([])
+        latest = day(1, 11)
+        self.assertEqual(self.why(self.ONE), "no notice")
+        for at, reason in ((self.ANNOUNCED, None), (latest, None), (latest + datetime.timedelta(milliseconds=1), "no notice")):
+            self.notify(self.ONE, at)
+            self.assertEqual(self.why(self.ONE), reason, at)
+        for at in (None, "soon", 5, "1970-01-01T00:00:00Z"):
+            self.put(f"volunteers/{self.ONE}/trainings/s1/mails.json", {"notified_at": at})
+            self.assertEqual(self.why(self.ONE), "no notice", at)
+
+    def test_nothing_counts_from_before_a_deletion(self):
+        self.announce()
+        self.choose(self.ONE, "out", day(1, 5))
+        self.put(f"erasures/{self.ONE}.json", {"volunteer": self.ONE, "erased_at": "2027-01-01T00:00:00Z",
+                                              "written_at": "2027-01-06T00:00:00Z"})
+        self.assertEqual(self.why(self.ONE), "no notice", "the one they got went to the account that is gone")
+        self.notify(self.ONE, day(1, 8))
+        self.assertIsNone(self.why(self.ONE))
+        self.put(f"volunteers/{self.ONE}/trainings/s1/undated.json", {"choice": "out"})
+        self.assertEqual(self.why(self.ONE), "left", "it may be from after it")
+
+    def test_whoever_was_silent_in_a_model_test_is_paused_until_they_say_so(self):
+        self.announce()
+        place = self.silent()
+        self.assertEqual(self.why(self.ONE), "paused")
+        self.assertIsNone(self.why(self.PEOPLE[1]))
+        self.choose(self.ONE, "in", day(1, 12))
+        self.assertEqual(self.why(self.ONE, day(1, 25)), "paused")
+        # "Use my recordings again" is stored in the test they were silent in
+        self.said(place, "no", day(1, 15), keep=True, unanswered=True)
+        self.assertIsNone(self.why(self.ONE))
+        self.assertEqual(self.why(self.ONE, day(1, 14)), "paused", "not said yet by then")
+
+    def test_only_the_choice_to_keep_the_recordings_ends_the_pause_and_only_when_it_is_later(self):
+        self.announce()
+        self.silent()
+        other = self.silent("t2", closes=day(2, 20), closed=None)
+        for answer in ("yes", "no", "taken_back"):
+            for keep in (None, True):
+                for at, later in ((day(1, 5), False), (day(1, 10, 7), False), (day(1, 12), True), ("soon", False)):
+                    for key in self.keys("/answers/"):
+                        self.bucket.delete(key)
+                    self.said(other, answer, at, keep=keep)
+                    ends = later and keep and answer != "yes"
+                    self.assertEqual(self.why(self.ONE), None if ends else "paused", (answer, keep, at))
+        # silent again after that
+        for key in self.keys("/answers/"):
+            self.bucket.delete(key)
+        self.said(other, "no", day(1, 12), keep=True)
+        self.assertIsNone(self.why(self.ONE))
+        self.silent("t3", closes=day(1, 14), closed=day(1, 14, 7))
+        self.assertEqual(self.why(self.ONE), "paused")
+
+    def test_only_someone_whose_own_time_ran_out_is_paused(self):
+        self.announce()
+        for closes, closed, reason in ((day(1, 10), day(1, 9), None), (day(1, 10), day(1, 10), "paused"),
+                                       (day(2, 1), None, None), (day(1, 19), None, "paused")):
+            self.silent(closes=closes, closed=closed)
+            self.assertEqual(self.why(self.ONE), reason, (closes, closed))
+        # closed by the tool first, when they still had time
+        self.silent(closes=day(1, 10), closed=day(1, 11))
+        self.put("model-tests/t1-closed.json", {"at": model_tests.stamp(day(1, 9))})
+        self.assertIsNone(self.why(self.ONE))
+        self.bucket.delete("model-tests/t1-closed.json")
+        self.assertEqual(self.why(self.ONE), "paused")
+        # never asked: no time of theirs ran out
+        self.put(f"volunteers/{self.ONE}/model-tests/t1/mails.json", {"closed_at": model_tests.stamp(day(1, 11))})
+        self.assertIsNone(self.why(self.ONE))
+        # a test from before a deletion is over with it
+        self.silent()
+        self.put(f"erasures/{self.ONE}.json", {"volunteer": self.ONE, "erased_at": "2027-01-02T07:00:00Z"})
+        self.assertIsNone(self.why(self.ONE))
+
+    def test_a_restore_of_the_storage_neither_ends_nor_starts_a_pause(self):
+        # it leaves out the invitations to the model tests (restore in the site's mirror.js)
+        self.announce()
+        place = self.silent()
+        self.bucket.delete(f"{place}invited.json")
+        self.assertEqual(self.why(self.ONE), "paused")
+        self.said(place, "no", day(1, 15), keep=True, unanswered=True)
+        self.assertIsNone(self.why(self.ONE))
+        self.bucket.delete(self.keys(f"{place}answers/")[0])
+        self.silent(closed=None)
+        self.bucket.delete(f"{place}invited.json")
+        self.put("model-tests/t1-closed.json", {"at": model_tests.stamp(day(1, 12))})
+        self.assertIsNone(self.why(self.ONE), "they could not answer any more")
+
+    def test_announced_says_numbers_and_nobody(self):
+        self.announce(self.PEOPLE[:4])
+        self.choose(self.PEOPLE[1], "out")
+        self.silent(volunteer=self.PEOPLE[4])
+        code, printed = self.command(model_tests, "announced", "--series", "s1", now=day(1, 12))
         self.assertEqual(code, 0, printed)
-        self.assertIn("is open. It closes on 2027-01-18", printed)
-        self.assertIn("People with accepted recordings who can still sign in: 6. Asked by e-mail: 5.", printed)
-        self.assertIn("Include me: 4. No, or taken back: 1. No answer yet: 1.", printed)
-        self.assertNamesNobody(printed)
+        self.assertEqual(printed, (
+            "The series s1 was announced on 2027-01-04T06:00:00.000+00:00. Its first training can start on "
+            "2027-01-18T06:00:00.000+00:00. After 2027-03-19T06:00:00.000+00:00 it is too late for it: announce a new series.\n"
+            "People with accepted recordings whose account and invitation stand: 6. Notified by e-mail: 4.\n"
+            "In the series as things are now: 3. Left out by themselves: 1. Paused: 1. No notice in time yet: 1.\n"))
         self.put(f"volunteers/{self.ONE}/ended.json", {"ended_at": "2027-01-11T00:00:00Z"})
-        self.assertIn("Include me: 3. No, or taken back: 1. No answer: 1.", self.command(model_tests, "asked", "--series", "s1")[1])
-        self.assertEqual(self.command(model_tests, "asked", "--series", "s2")[0], 1)
+        printed = self.command(model_tests, "announced", "--series", "s1")[1]
+        self.assertIn("In the series as things are now: 2. Left out by themselves: 1. Paused: 1. No notice in time: 1.", printed)
+        self.assertEqual(self.command(model_tests, "announced", "--series", "s2")[0], 1)
 
-    def test_no_training_before_the_question_is_closed_or_with_an_unclear_one(self):
-        self.refused("nobody was asked", model_tests.Series, self.bucket, "s1", self.TRAINED)
-        record = self.ask()
-        self.refused("can still answer", model_tests.Series, self.bucket, "s1", day(1, 18) - datetime.timedelta(seconds=1))
+    def test_the_command_that_announces_says_what_follows(self):
+        code, printed = self.command(model_tests, "announce", "--series", "s1", now=self.ANNOUNCED)
+        self.assertEqual(code, 0, printed)
+        self.assertIn("Its first training can start on 2027-01-18T06:00:00.000+00:00.", printed)
+        self.assertIn("model_tests announced --series s1", printed)
+        self.assertEqual(self.command(model_tests, "ask", "--series", "s2")[0], 2)
+
+    def test_no_training_before_the_first_day_or_with_an_unclear_series(self):
+        self.refused("no series 's1' was announced", model_tests.Series, self.bucket, "s1", self.TRAINED)
+        record = self.announce()
+        self.refused("can start on 2027-01-18", model_tests.Series, self.bucket, "s1",
+                     day(1, 18) - datetime.timedelta(seconds=1))
         self.assertEqual(model_tests.Series(self.bucket, "s1", day(1, 18)).name, "s1")
-        for wrong in ({"series": "s2"}, {"closes_at": None}, {"closes_at": "2027-01-04T06:00:00Z"}, {"opened_at": "x"}):
+        for wrong in ({"series": "s2"}, {"starts_at": None}, {"starts_at": "2027-01-04T06:00:00Z"}, {"opened_at": "x"}):
             self.put("trainings/s1.json", {**record, **wrong})
             self.refused("not complete", model_tests.Series, self.bucket, "s1", self.TRAINED)
         self.put("trainings/s1.json", b"[]")
         self.refused("no JSON object", model_tests.Series, self.bucket, "s1", self.TRAINED)
         self.refused("is not the name of a series", model_tests.Series, self.bucket, "../s1", self.TRAINED)
+
+    def test_a_notice_is_too_old_60_days_after_the_first_day(self):
+        self.announce()
+        second = datetime.timedelta(seconds=1)
+        self.assertEqual(model_tests.Series(self.bucket, "s1", day(3, 19)).name, "s1")
+        self.refused("could start until 2027-03-19", model_tests.Series, self.bucket, "s1", day(3, 19) + second)
+        self.assertIn("is too old", volunteers.training_problem(self.bucket, "s1", now=day(3, 20)))
+        # a training is repeated at most as long after its model test was closed, and a test can be opened meanwhile
+        _, test = self.with_test({self.ONE: "no"})
+        model_tests.close(self.bucket, test, day(1, 30))
+        model_tests.Series(self.bucket, "s1", day(3, 31), test)
+        self.refused("could start until 2027-03-31", model_tests.Series, self.bucket, "s1", day(3, 31) + second, test)
+        late = self.release(self.PEOPLE[1:], name="late", weights=b"late")
+        self.assertEqual(model_tests.open_test(self.bucket, late, "s1", day(4, 15))["volunteers"], 5)
 
 
 class TrainingDownloadTest(Site):
@@ -364,15 +501,16 @@ class TrainingDownloadTest(Site):
         with open(path, encoding="utf8") as f:
             return code, printed, json.load(f)
 
-    def test_only_those_who_said_include_me_are_fetched(self):
-        self.ask({**dict.fromkeys(self.PEOPLE[1:], "in"), self.ONE: "out"})
+    def test_nobody_has_to_do_anything_and_whoever_left_is_not_fetched(self):
+        self.announce()
+        self.choose(self.ONE, "out")
         code, printed, mark = self.fetch("--series", "s1")
         self.assertEqual(code, 0, printed)
         self.assertEqual(mark["volunteer_ids"], self.PEOPLE[1:])
-        self.assertEqual((mark["series"], mark["series_closed_at"]), ("s1", "2027-01-18T06:00:00.000+00:00"))
+        self.assertEqual((mark["series"], mark["series_starts_at"]), ("s1", "2027-01-18T06:00:00.000+00:00"))
         self.assertFalse(os.path.exists(os.path.join(self.out, self.ONE)))
-        self.assertIn("left out 1 volunteer: they did not say \"include me\" for the series s1", printed)
-        self.assertNotIn(self.ONE[:8], printed, "who said no is not named")
+        self.assertIn("left out 1 volunteer: they left their recordings out of the series s1", printed)
+        self.assertNotIn(self.ONE[:8], printed, "who left is not named")
         # quenya_tts.train takes this mark, on the same day only
         os.makedirs(self.corpus)
         os.rename(os.path.join(self.out, "training-allowed.json"), os.path.join(self.corpus, "training-allowed.json"))
@@ -380,24 +518,46 @@ class TrainingDownloadTest(Site):
         self.assertIsNone(train.check_corpora(["Volunteers"], now=self.TRAINED))
         self.assertEqual(train.gate_series(["Volunteers"]), "s1")
 
-    def test_nothing_is_fetched_before_the_question_is_closed_and_the_deletions_apply(self):
-        self.assertIn("Training is not allowed yet: nobody was asked", self.fetch("--series", "s1")[1])
-        self.ask()
+    def test_everyone_left_out_is_said_with_a_number_only(self):
+        late, unnotified, silent = self.PEOPLE[1:4]
+        self.announce([self.ONE, *self.PEOPLE[3:]])
+        for number in range(7, 10):  # enough others for a training
+            volunteer = f"{number}" * 16
+            self.put(f"volunteers/{volunteer}/consent.json", storage.consent(consent_version="2027-01-01"))
+            self.record(volunteer, "r1")
+            self.notify(volunteer)
+        self.choose(self.ONE, "out")
+        self.notify(late, day(1, 12))
+        self.silent(volunteer=silent)
+        code, printed, mark = self.fetch("--series", "s1")
+        self.assertEqual(code, 0, printed)
+        self.assertEqual(mark["volunteer_ids"], [*self.PEOPLE[4:], *(f"{number}" * 16 for number in range(7, 10))])
+        self.assertIn("left out 1 volunteer: they left their recordings out", printed)
+        self.assertIn("left out 2 volunteers: they got no notice about the series s1 at least 7 days before its first day",
+                      printed)
+        self.assertIn("left out 1 volunteer: their recordings are paused", printed)
+        for volunteer in (self.ONE, late, unnotified, silent):
+            self.assertNotIn(volunteer[:8], printed)
+            self.assertFalse(os.path.exists(os.path.join(self.out, volunteer)))
+
+    def test_nothing_is_fetched_before_the_first_day_and_the_deletions_apply(self):
+        self.assertIn("Training is not allowed yet: no series 's1' was announced", self.fetch("--series", "s1")[1])
+        self.announce()
         os.makedirs(os.path.join(self.out, self.ONE, "r1"))
         self.erase(self.ONE, day(1, 6))
         code, printed, mark = self.fetch("--series", "s1", now=day(1, 17))
         self.assertEqual((code, mark), (1, None))
-        self.assertIn("Training is not allowed yet: people can still answer", printed)
+        self.assertIn("Training is not allowed yet: the first training of the series s1 can start on 2027-01-18", printed)
         self.assertFalse(os.path.exists(os.path.join(self.out, self.ONE)), "the copies of a deleted account go anyway")
         self.assertEqual([name for name in os.listdir(self.out) if name in self.PEOPLE], [])
 
     def test_too_few_people_or_too_much_of_one_is_no_training(self):
-        self.ask(dict.fromkeys(self.PEOPLE[:4], "in"))
+        self.announce(self.PEOPLE[:4])
         code, printed, mark = self.fetch("--series", "s1")
         self.assertEqual((code, mark), (1, None))
         self.assertIn("only 4 volunteers", printed)
         self.assertNotIn("prepare_corpus", printed, "nothing to go on with")
-        self.include(self.PEOPLE[4])
+        self.notify(self.PEOPLE[4])
         self.assertEqual(self.fetch("--series", "s1")[0], 0)
         for number in range(2, 7):
             self.record(self.ONE, f"r{number}")
@@ -406,20 +566,20 @@ class TrainingDownloadTest(Site):
         self.assertIn("one volunteer has 60% of the speech", printed)
 
     def test_one_volunteer_alone_is_for_a_test_without_a_release(self):
-        self.ask({self.ONE: "in"})
+        self.announce([self.ONE])
         code, printed, mark = self.fetch("--series", "s1")
         self.assertEqual((code, mark["volunteer_ids"]), (0, [self.ONE]), printed)
 
     def test_a_training_is_repeated_with_the_same_recordings_and_fewer_people(self):
-        self.ask()
+        self.announce()
         silent = self.PEOPLE[5]
         _, test = self.with_test({silent: None})
         # after the training: a new recording of someone in it, that has waited long enough, and a new person
         self.record(self.ONE, "r2")
         new = "a" * 16
-        self.put(f"volunteers/{new}/consent.json", storage.consent(consent_version="2026-12-31"))
+        self.put(f"volunteers/{new}/consent.json", storage.consent(consent_version="2027-01-01"))
         self.record(new, "r1")
-        self.include(new, "in")
+        self.notify(new)
         now = self.OVER
         self.assertIn(f"the model test {test} of this series is not over yet", self.fetch("--series", "s1", now=now)[1])
         self.assertIn("is not over yet", self.fetch("--series", "s1", "--without-test", test, now=now)[1])
@@ -443,7 +603,7 @@ class TrainingDownloadTest(Site):
         self.assertIn("only 4 volunteers", printed)
 
     def test_who_may_be_in_a_repeated_training(self):
-        self.ask()
+        self.announce()
         no, back, silent, late, gone, ended = self.PEOPLE
         _, test = self.with_test({no: "no", back: "yes", silent: None, late: None})
         self.answer(test, back, "taken_back", at=day(2, 1))
@@ -452,15 +612,33 @@ class TrainingDownloadTest(Site):
         series = model_tests.Series(self.bucket, "s1", self.OVER, test)
         self.assertIn("said no in a model test of this series, or did not answer in their time", series.problem(silent))
         self.assertEqual([series.problem(volunteer) is None for volunteer in self.PEOPLE], [False] * 4 + [True] * 2)
+        odd = f"volunteers/{ended}/trainings/s1/odd.json"
+        self.put(odd, b"nothing")
+        self.assertEqual(series.problem(ended), "what they said cannot be read")
+        self.bucket.delete(odd)
         self.put(f"volunteers/{ended}/ended.json", {"ended_at": "2027-02-01T00:00:00Z"})
         self.assertIsNotNone(series.problem(ended))
         self.put(f"erasures/{gone}.json", {"volunteer": gone, "erased_at": "2027-02-01T00:00:00Z"})
         self.assertIsNotNone(series.problem(gone))
-        self.put(f"volunteers/{no}/trainings/s1/odd.json", b"nothing")
-        self.assertEqual(series.problem(no), "their answers cannot be read")
+
+    def test_who_is_in_the_next_series(self):
+        self.announce()
+        no, kept, silent, again, back, yes = self.PEOPLE
+        _, test = self.with_test({no: "no", kept: None, silent: None, again: None})
+        self.answer(test, kept, "no", at=day(2, 2), keep=True)
+        self.answer(test, back, "taken_back", at=day(2, 3))
+        self.mail(test, closed_at=model_tests.stamp(self.OVER))
+        self.announce(series="s2", at=day(3, 1))
+        self.answer(test, again, "no", at=day(3, 2), keep=True, unanswered=True)  # "Use my recordings again"
+        following = model_tests.Series(self.bucket, "s2", day(3, 15))
+        self.assertIn("are paused", following.problem(silent))
+        self.assertEqual([one for one in self.PEOPLE if following.problem(one) is None], [no, kept, again, back, yes])
+        # but not in a repeat of the series whose model they did not say yes to
+        repeat = model_tests.Series(self.bucket, "s1", day(3, 15), test)
+        self.assertEqual([one for one in self.PEOPLE if repeat.problem(one) is None], [yes])
 
     def test_whoever_still_had_time_when_the_test_closed_stays_in(self):
-        self.ask()
+        self.announce()
         no, waiting, unasked, unclear, over, kept = self.PEOPLE
         _, test = self.with_test({no: "no", waiting: None, unasked: None, unclear: None, over: None, kept: None})
         self.answer(test, kept, "no", at=day(1, 31), keep=True)
@@ -471,21 +649,21 @@ class TrainingDownloadTest(Site):
         self.put(place(unclear), {**self.get(place(unclear)), "closes_at": "soon"})
         self.put(place(over), {**self.get(place(over)), "closes_at": closed})
         # long after everybody's time: what counts is the day the test closed
-        series = model_tests.Series(self.bucket, "s1", day(6, 1), test)
+        series = model_tests.Series(self.bucket, "s1", day(3, 25), test)
         self.assertEqual([volunteer for volunteer in self.PEOPLE if series.problem(volunteer) is None], [waiting, unasked])
         # closed by the tool, before the site wrote it to everyone: the earliest time counts
         self.mail(test, closed_at=model_tests.stamp(self.OVER))
-        self.assertIsNotNone(model_tests.Series(self.bucket, "s1", day(6, 1), test).problem(waiting))
+        self.assertIsNotNone(model_tests.Series(self.bucket, "s1", day(3, 25), test).problem(waiting))
         self.put(f"model-tests/{test}-closed.json", {"at": closed})
-        self.assertIsNone(model_tests.Series(self.bucket, "s1", day(6, 1), test).problem(waiting))
+        self.assertIsNone(model_tests.Series(self.bucket, "s1", day(3, 25), test).problem(waiting))
         # nothing says readably when it was closed: the days up to now count
         self.put(f"model-tests/{test}-closed.json", {"at": "then"})
         self.mail(test, closed_at="then")
         self.assertIsNone(model_tests.Series(self.bucket, "s1", day(2, 1), test).problem(waiting))
-        self.assertIsNotNone(model_tests.Series(self.bucket, "s1", day(6, 1), test).problem(waiting))
+        self.assertIsNotNone(model_tests.Series(self.bucket, "s1", day(3, 25), test).problem(waiting))
 
     def test_after_one_early_no_the_others_are_trained_on_and_asked_again(self):
-        self.ask()
+        self.announce()
         _, test = self.with_test({self.ONE: "no", **dict.fromkeys(self.PEOPLE[1:])})
         self.mail(test, closed_at=model_tests.stamp(day(1, 30)))
         code, printed, mark = self.fetch("--series", "s1", "--without-test", test, now=day(1, 31))
@@ -496,34 +674,34 @@ class TrainingDownloadTest(Site):
         self.assertEqual(sorted(model_tests.invitations(self.bucket)[second]), self.PEOPLE[1:])
         self.assertEqual(self.verdict(second, day(2, 2)), "open")
 
-    def test_include_me_taken_back_after_the_question_closed_counts(self):
-        self.ask()
-        self.include(self.ONE, "out", at=day(1, 19))
+    def test_whoever_leaves_after_the_first_day_is_left_out_too(self):
+        self.announce()
+        self.choose(self.ONE, "out", at=day(1, 19))
         code, printed, mark = self.fetch("--series", "s1")
         self.assertEqual((code, mark["volunteer_ids"]), (0, self.PEOPLE[1:]), printed)
-        self.assertIn("did not say \"include me\" for the series s1, or took it back", printed)
+        self.assertIn("they left their recordings out of the series s1", printed)
         # the same while their recordings are being fetched
         read, second = self.bucket.read, self.PEOPLE[1]
         self.record(self.ONE, "r2")
         for key in self.keys(f"/{self.ONE}/trainings/s1/2027-01-19"):
             self.bucket.delete(key)
 
-        def then_taken_back(key):
+        def then_they_leave(key):
             if key == f"recordings/{second}/r1/s01_001.wav":
-                self.include(second, "out", at=self.TRAINED)
+                self.choose(second, "out", at=self.TRAINED)
             return read(key)
         import shutil
         shutil.rmtree(self.out)
-        with mock.patch.object(self.bucket, "read", then_taken_back):
+        with mock.patch.object(self.bucket, "read", then_they_leave):
             code, printed, mark = self.fetch("--series", "s1")
         self.assertEqual((code, mark["volunteer_ids"]), (0, [self.ONE, *self.PEOPLE[2:]]), printed)
         self.assertFalse(os.path.exists(os.path.join(self.out, second)))
         self.assertNotIn(second[:8], printed)
 
     def test_a_second_download_into_the_same_folder_does_not_say_who_was_left_out(self):
-        self.ask()
+        self.announce()
         self.assertEqual(self.fetch("--series", "s1")[0], 0)
-        self.include(self.ONE, "out", at=self.TRAINED)
+        self.choose(self.ONE, "out", at=self.TRAINED)
         code, printed, mark = self.fetch("--series", "s1")
         self.assertEqual((code, mark["volunteer_ids"]), (0, self.PEOPLE[1:]), printed)
         self.assertFalse(os.path.exists(os.path.join(self.out, self.ONE)))
@@ -531,7 +709,7 @@ class TrainingDownloadTest(Site):
         self.assertNotIn(self.ONE[:8], printed)
 
     def test_no_repeated_training_when_it_is_not_clear_what_to_repeat(self):
-        self.ask()
+        self.announce()
         _, test = self.with_test()
         look = lambda without: model_tests.Series(self.bucket, "s1", self.OVER, without)
         self.refused("everyone said yes to the model", look, test)
@@ -552,7 +730,7 @@ class TrainingDownloadTest(Site):
         self.refused("the next training is a new series", look, test)
 
     def test_someone_who_said_no_in_any_test_of_the_series_stays_out(self):
-        self.ask()
+        self.announce()
         _, first = self.with_test({self.ONE: "no"})
         model_tests.close(self.bucket, first, day(1, 30))
         # the training repeated without them: everybody said yes, and it was closed for another reason
@@ -564,7 +742,7 @@ class TrainingDownloadTest(Site):
             self.assertIsNotNone(series.problem(self.ONE), test)
 
     def test_someone_who_takes_back_a_yes_while_their_recordings_are_fetched_is_taken_out(self):
-        self.ask()
+        self.announce()
         _, test = self.with_test()
         model_tests.close(self.bucket, test, self.OVER)
         read = self.bucket.read
@@ -581,17 +759,17 @@ class TrainingDownloadTest(Site):
 
     def test_a_machine_is_only_paid_for_when_enough_people_are_in(self):
         ask = lambda *options, now=self.TRAINED: volunteers.training_problem(self.bucket, "s1", *options, now=now)
-        self.assertIn("nobody was asked", ask())
-        self.ask(dict.fromkeys(self.PEOPLE[:5], "in"))
+        self.assertIn("no series 's1' was announced", ask())
+        self.announce(self.PEOPLE[:5])
         self.assertIsNone(ask())
         self.assertIn("could use is 5, and a test without a release is for the maintainer alone", ask(None, True))
-        self.assertIn("can still answer", ask(now=day(1, 17)))
+        self.assertIn("can start on 2027-01-18", ask(now=day(1, 17)))
         self.put(f"volunteers/{self.ONE}/ended.json", {"ended_at": "2027-01-11T00:00:00Z"})
         self.assertIn("could use is 4, and a release needs at least 5", ask())
         self.put("stats/milestones.json", {"minimum_reached_at": "2027-01-01T00:00:00Z", "minimum_minutes": 1})
         self.assertIn("the waiting period", ask())
         for volunteer in self.PEOPLE[1:]:
-            self.include(volunteer, "out", day(1, 12))
+            self.choose(volunteer, "out", day(1, 12))
         self.put("stats/milestones.json", {"minimum_reached_at": "2026-11-01T00:00:00Z", "minimum_minutes": 1})
         self.bucket.delete(f"volunteers/{self.ONE}/ended.json")
         self.assertIsNone(ask(None, True))
@@ -605,7 +783,7 @@ class OpenTest(Site):
 
     def setUp(self):
         super().setUp()
-        self.ask()
+        self.announce()
 
     def open(self, folder, series="s1", now=None):
         return model_tests.open_test(self.bucket, folder, series, now or self.OPENED)
@@ -722,10 +900,10 @@ class OpenTest(Site):
 
     def test_nobody_is_asked_when_someone_in_the_model_cannot_or_did_not_say_yes(self):
         folder = self.release()
-        self.refused("nobody was asked about a series 's9'", model_tests.Series, self.bucket, "s9", self.OPENED)
-        self.include(self.ONE, "out", day(1, 10))
-        self.refused("did not say \"include me\"", self.open, folder)
-        self.include(self.ONE, "in", day(1, 11))
+        self.refused("no series 's9' was announced", model_tests.Series, self.bucket, "s9", self.OPENED)
+        self.choose(self.ONE, "out", day(1, 10))
+        self.refused("could not be used for this series when it was trained", self.open, folder)
+        self.choose(self.ONE, "in", day(1, 11))
         self.put(f"volunteers/{self.ONE}/ended.json", {"ended_at": "2027-01-21T00:00:00Z"})
         self.refused("cannot say yes", self.open, folder)
         self.bucket.delete(f"volunteers/{self.ONE}/ended.json")
@@ -733,14 +911,21 @@ class OpenTest(Site):
         self.refused("cannot say yes", self.open, folder)
         self.assertNothingWritten()
 
-    def test_someone_who_took_include_me_back_after_the_training_is_asked_like_everyone(self):
+    def test_someone_who_left_after_the_training_is_asked_like_everyone(self):
         folder = self.release()
-        self.include(self.ONE, "out", self.TRAINED)  # the model may hold them no more than up to this moment
-        self.include(self.ONE, "out", self.TRAINED + datetime.timedelta(hours=1))
-        self.refused("before it was trained", self.open, folder)
+        self.choose(self.ONE, "out", self.TRAINED)  # the model may hold them no more than up to this moment
+        self.choose(self.ONE, "out", self.TRAINED + datetime.timedelta(hours=1))
+        self.refused("when it was trained", self.open, folder)
         self.assertNothingWritten()
         self.bucket.delete(self.keys(f"/{self.ONE}/trainings/s1/2027-01-20T06")[0])
         self.assertEqual(self.open(folder)["volunteers"], 6, "a no of theirs in the test stops the model")
+
+    def test_someone_is_judged_as_when_their_recordings_were_fetched(self):
+        folder = self.release()
+        self.silent(closes=self.TRAINED, closed=self.TRAINED)
+        self.refused("when it was trained", self.open, folder)
+        self.silent(closes=day(1, 21), closed=day(1, 21))
+        self.assertEqual(self.open(folder)["volunteers"], 6, "paused only since: they can still answer about this model")
 
     def test_someone_who_said_no_to_an_earlier_model_of_the_series_is_not_asked_about_another(self):
         folder = self.release(name="other", weights=b"trained at the same time")
@@ -816,7 +1001,7 @@ class PublicationTest(Site):
 
     def setUp(self):
         super().setUp()
-        self.ask()
+        self.announce()
 
     def may_publish(self, folder, now=None):
         code, printed = self.command(model_tests, "may-publish", "--release", folder, now=now)
@@ -1022,7 +1207,7 @@ class CheckModelsTest(Site):
 
     def setUp(self):
         super().setUp()
-        self.ask()
+        self.announce()
         self.runs = os.path.join(self.tmp.name, "runs")
 
     def check(self, now=None):

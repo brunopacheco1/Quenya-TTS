@@ -88,9 +88,12 @@ period after it first did (training_wait_days). The site records both in stats/m
 is reached; the defaults below are only used to report progress before that. It also leaves out every recording
 accepted less than recording_wait_days ago, so that each volunteer has time to change their mind.
 
-It needs --series: before every new series of trainings people are asked "include me" (quenya_tts.model_tests ask), and
-only those who said "in" before the question closed, and did not take it back since, are used. Before that it refuses.
-Their answers are read again when everything is fetched: whoever took "include me" back meanwhile is taken out. If a
+It needs --series: every new series of trainings is announced first (quenya_tts.model_tests announce). The site e-mails
+the volunteers a notice, and the first training can start about 14 days later. Before that day this refuses, and also when
+the notice is too old (START_WITHIN_DAYS in quenya_tts.model_tests). Left out is whoever left their recordings out of
+the series, got the notice less than 7 days before that day or not at all, or has paused recordings: they did not answer
+in a model test in their time, and since then have not said that the recordings can be used again (is_paused in
+quenya_tts.model_tests). This is read again when everything is fetched: whoever left the series meanwhile is taken out. If a
 model of the series did not get everyone's yes, the training can be repeated with --without-test <name of its test>:
 that takes the recordings that trained that model, and leaves out everyone who said no, took their yes back, is gone, or
 let their own time run out without an answer. Whoever still had time when that test was closed stays in. Who said what
@@ -981,7 +984,7 @@ def not_used(bucket, volunteer, series=None):
     """
     Why the recordings of someone whose consent stands are not used all the same, or None: their invitation to the
     site was ended, or this series of trainings (a model_tests.Series) does not include them. Print it only with a
-    number of people, never with an id: it says what somebody answered.
+    number of people, never with an id: it says what somebody did or did not answer.
     """
     if bucket.read_object(f"volunteers/{volunteer}/ended.json") is not None:
         return "their invitation to the site was ended"
@@ -995,7 +998,7 @@ def download(bucket, output, for_training=False, runs=None, now=None, checkpoint
     model_tests.Series that says whose recordings, and which of them, this training may use.
     """
     if for_training and series is None:
-        raise ValueError("a training needs a closed series of \"include me\"")
+        raise ValueError("a training needs a series that was announced")
     now = now or datetime.datetime.now(datetime.timezone.utc)
     consents = read_consents(bucket)
     erasures = clean_up(bucket, output, runs, now, checkpoint_days, consents)
@@ -1200,13 +1203,12 @@ def write_gate(output, now, accepted_seconds_total, downloaded=(), series=None):
     The mark of a download that passed the training gate, with the recordings it may train on (their speaker
     names) and the full ids of the volunteers who made them: quenya_tts.train notes both in the model's
     training.json, and quenya_tts.publish refuses a model that learned from other recordings than the download it
-    is given. The ids say who is to be asked in step 2: keep this file private. series: the closed
-    model_tests.Series it was made for; quenya_tts.train refuses a mark without one. Returns its path, for
-    prepare_corpus --gate.
+    is given. The ids say who is to be asked in step 2: keep this file private. series: the model_tests.Series
+    it was made for; quenya_tts.train refuses a mark without one. Returns its path, for prepare_corpus --gate.
     """
     path = os.path.abspath(os.path.join(output, GATE_FILE))
-    closed = {"series": series.name, "series_closed_at": series.record["closes_at"]} if series else {}
-    write_json(path, {**closed, "at": now.isoformat(), "accepted_minutes": round(accepted_seconds_total / 60, 1),
+    named = {"series": series.name, "series_starts_at": series.record["starts_at"]} if series else {}
+    write_json(path, {**named, "at": now.isoformat(), "accepted_minutes": round(accepted_seconds_total / 60, 1),
                       "recordings": sorted(speaker for _, speaker, *_ in downloaded),
                       "volunteer_ids": sorted({volunteer_of(folder) for folder, *_ in downloaded})})
     return path
@@ -1267,10 +1269,10 @@ def main():
     get.add_argument("-o", "--output", required=True, help="download folder, kept between runs")
     get.add_argument("--for-training", action="store_true",
                      help="refuse unless training is allowed now, and leave out recordings still in their waiting time "
-                          "and everyone who did not say \"include me\". Needs --series")
+                          "and everyone who left the series, got no notice in time or is paused. Needs --series")
     get.add_argument("--series", metavar="NAME",
-                     help="with --for-training: the series of trainings that people were asked about "
-                          "(quenya_tts.model_tests ask). Refused before that question closed")
+                     help="with --for-training: the series of trainings that was announced to the volunteers "
+                          "(quenya_tts.model_tests announce). Refused before its first day")
     get.add_argument("--without-test", metavar="TEST",
                      help="with --series: repeat the training of this model test, with the same recordings but without "
                           "everyone who said no, took their yes back or let their own time run out")
@@ -1304,7 +1306,7 @@ def main():
     args = parser.parse_args()
     if args.command == "download":
         if args.for_training and not args.series:
-            parser.error("--for-training needs --series: no training starts before people were asked \"include me\"")
+            parser.error("--for-training needs --series: no training starts before the volunteers got a notice")
         if not args.for_training and (args.series or args.without_test):
             parser.error("--series and --without-test go with --for-training")
 

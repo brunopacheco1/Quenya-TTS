@@ -16,11 +16,11 @@ the checkpoint with --keep-checkpoint. The logs and training.json hold
 volunteers' ids: keep them private. (The checkpoint comes back also when the release is refused. It holds a volunteer's
 voice: keep it on an encrypted disk, never publish it.)
 
---series names the series of trainings that people were asked about ("include me", quenya_tts.model_tests ask). Only
-the recordings of those who said yes to it are used, and no run starts before that question has closed. When the model
-of a series did not get everyone's yes, --without-test <its model test> repeats the training without those who said no,
-took a yes back, are gone, or let their own time run out. Both are checked here before a machine is paid for, from the
-site's records (no recording is fetched for it), and again on the machine.
+--series names the series of trainings that was announced to the volunteers (quenya_tts.model_tests announce). No run
+starts before its first day, and whoever left their recordings out of it, got no notice in time or is paused is not
+used. When the model of a series did not get everyone's yes, --without-test <its model test> repeats the training without
+those who said no, took a yes back, are gone, or let their own time run out. Both are checked here before a machine is
+paid for, from the site's records (no recording is fetched for it), and again on the machine.
 
 --no-release trains without making a release: for a test with the maintainer's own voice only. The model is marked as
 never publishable, and volunteers agreed only to the training of models that can be published later. So the run stops
@@ -441,8 +441,8 @@ def main():
     run.add_argument("--ssh-key-name", required=True, help="the name of your SSH key in Gcore (Cloud > SSH keys)")
     run.add_argument("-o", "--output", required=True, help="where the results go (a dated folder inside it)")
     run.add_argument("--series", required=True, metavar="NAME",
-                     help="the series of trainings that people were asked about (quenya_tts.model_tests ask): only the "
-                          "recordings of those who said \"include me\" are used, and only once that question has closed")
+                     help="the series of trainings that was announced to the volunteers (quenya_tts.model_tests announce): "
+                          "refused before its first day, and without the recordings of those who left it")
     run.add_argument("--without-test", metavar="TEST",
                      help="repeat the training of this model test: the same recordings, without everyone who said no, "
                           "took their yes back or let their own time run out")

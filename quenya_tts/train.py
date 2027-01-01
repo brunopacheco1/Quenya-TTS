@@ -13,8 +13,8 @@ show its Finnish example sentence, since it has no Quenya one.
 The volunteers' corpus is only trained on after a gated download: quenya_tts.volunteers download --for-training
 --series <name> leaves its mark (training-allowed.json) in the corpus, and the training refuses to start without a mark
 of the last 24 hours: the site's Privacy Notice tells volunteers that a training fetches its recordings at most one day
-before it starts. The mark must also name the series of trainings that people were asked about ("include me"), and that
-question must have closed before the download. This holds for every training on volunteers' recordings, a test with
+before it starts. The mark must also name the series of trainings that was announced to the volunteers, and the
+download must be from its first day or later. This holds for every training on volunteers' recordings, a test with
 --no-release included. It also refuses --wandb with that corpus: training logs of volunteers' voices must not go to an outside
 service.
 
@@ -331,13 +331,13 @@ def check_corpora(corpora, wandb=False, now=None):
         return f"the mark of the gated download in the {VOLUNTEERS} corpus is older than {GATE_HOURS} hours: {again}"
     gate = read_gate(corpora)
     try:
-        closed = datetime.datetime.fromisoformat(gate["series_closed_at"].replace("Z", "+00:00"))
-        included = bool(gate["series"]) and isinstance(gate["series"], str) and closed <= at
+        starts = datetime.datetime.fromisoformat(gate["series_starts_at"].replace("Z", "+00:00"))
+        announced = bool(gate["series"]) and isinstance(gate["series"], str) and starts <= at
     except (KeyError, ValueError, AttributeError, TypeError):
-        included = False
-    if not included:
-        return (f"the mark of the gated download in the {VOLUNTEERS} corpus names no series of trainings whose question "
-                f"\"include me\" had closed before it: {again}")
+        announced = False
+    if not announced:
+        return (f"the mark of the gated download in the {VOLUNTEERS} corpus names no series of trainings that was "
+                f"announced to the volunteers and could start by then: {again}")
     return None
 
 

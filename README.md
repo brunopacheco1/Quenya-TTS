@@ -2,7 +2,7 @@
 
 Text-to-speech for Quenya, built on [IMS-Toucan](https://github.com/DigitalPhonetics/IMS-Toucan). It started as Annie Zhou's master's thesis at the University of Groningen (described below) and is being continued to produce audio for the community book [Ma Quetelyë Quenya?](https://ma-quetelye-quenya.tolkien.lu/).
 
-Its public model will learn from crowdsourced speech: invited volunteers record Quenya on [Quenya Voices](https://github.com/brunopacheco1/quenya-voices), and their recordings together train one voice. The recordings themselves stay private: they are not an open data set. Volunteers consent in two steps. Step 1, before recording, is to training and testing. Step 2, before a model is published, is each volunteer's own yes to that exact model, once they can hear it.
+Its public model will learn from crowdsourced speech: invited volunteers record Quenya on [Quenya Voices](https://github.com/brunopacheco1/quenya-voices), and their recordings together train one voice. The recordings themselves stay private: they are not an open data set. There are two steps and two consents. Step 1, before recording, is the consent to training and testing. Step 2, before a model is published, is each volunteer's own yes to that exact model, once they can hear it.
 
 ## How it fits together
 
@@ -78,16 +78,22 @@ python -m quenya_tts.read "Namárië" --model Models/ToucanTTS_Quenya/best.pt -o
 
 ### Training on volunteer recordings: Gcore
 
-**No training starts before people were asked "include me".** Volunteers are promised that before each new series of trainings they are asked by e-mail, and that only the recordings of those who say yes are used. This is built, here and on the site, and not released yet: the question reaches nobody before the site that runs has it too. The tools enforce it: the download, `gcore train` and `quenya_tts.train` refuse the volunteers' recordings without a series whose question has closed, also for a test with `--no-release`.
+**No training starts before the volunteers got a notice.** They are promised an e-mail about 14 days before the first training of each new series. They do not have to do anything, and they can leave their recordings out. The notice is information, not a consent: training rests on step 1. This is built, here and on the site, and not released yet: no notice leaves before the site that runs has it too. The tools enforce it: the download, `gcore train` and `quenya_tts.train` refuse the volunteers' recordings without a series that was announced and whose first day has come, also for a test with `--no-release`. We train on no volunteer's recordings and publish no model before the notice, the test for imitation and step 2 work as described here.
 
 A series is one training and, if its model is not published, the trainings that repeat it with fewer people. Give each series a new name:
 
 ```
-python -m quenya_tts.model_tests ask --series 2027-a      # the site e-mails everyone with accepted recordings
-python -m quenya_tts.model_tests asked --series 2027-a    # how many said yes, no or nothing: numbers, never who
+python -m quenya_tts.model_tests announce --series 2027-a     # the site e-mails the notice
+python -m quenya_tts.model_tests announced --series 2027-a    # how many got it, left or are paused: numbers, never who
 ```
 
-The question closes after `include_me_days` (14), which the site sets. After that, only the recordings of those who said yes in time are used. No answer means no. People can take "include me" back at any time, also after that day: every download reads the answers again, before and after it fetches the recordings, and leaves them out. A model that is trained already is then handled by the model test. Ask when a training is really near: the rules on the minimum of speech and on the waiting time still apply on the day of the download.
+The first training can start `training_notice_days` (14) after the announcement; the site sets that number. A notice does not hold for ever: the tools refuse a first training more than 60 days after that day, and a repeated one more than 60 days after the last model test of the series was closed. Then announce a new series. `announced` says until when. The notice goes to everyone with accepted recordings who can sign in and whose recordings are not paused. Not used in the series is:
+
+- whoever left their recordings out. They can do that from the notice on and at any time afterwards, and undo it until the first day of the series. It counts for this series only, for every training prepared after it. Every download reads this again, before and after it fetches the recordings. A model that is trained already is then handled by the model test;
+- whoever got the notice less than 7 days before the first day, or not at all;
+- anyone whose recordings are paused when they are fetched: they let their own time run out in a model test without an answer, and since then have not said that the recordings can be used again. They say it with the button "Use my recordings again" on the site, or by choosing to keep their recordings for later models after a no or a yes taken back in another model test. An answer about a model does not end the pause by itself, whatever it is. The site has the same rule, and both test suites run the same cases ([tests/pause-cases.json](tests/pause-cases.json), the same file as in the site's repository: change both together).
+
+After a no to a model, a person's recordings are used in the next series, after its notice, unless they leave that series or delete their account. Announce a series when a training is really near: the rules on the minimum of speech and on the waiting time still apply on the day of the download.
 
 The public model is trained on a Gcore GPU machine in the EU, which `quenya_tts.gcore` creates for one run and deletes afterwards, with its disk and IP, whether training worked, failed or was stopped. The volunteer recordings go straight from the recording site's storage to that machine, so they are deleted with it and fetched again for every run: volunteers whose account was deleted are left out automatically. What comes back is the release (artificial voice, if it passes the checks under [Releasing a model](#releasing-a-model)), watermarked samples, logs and `training.json`, which lists the recordings the model heard and the full ids of the volunteers who made them. The logs and `training.json` hold volunteers' ids: keep them private.
 
@@ -110,7 +116,7 @@ python -m quenya_tts.gcore train --series 2027-a --ssh-key-name my-mac -o ~/quen
 python -m quenya_tts.gcore cleanup                                                # anything left behind?
 ```
 
-Before it pays for a machine, the script checks from the site's records that the question of the series has closed, that a training is allowed now, and that enough volunteers are in. It fetches no recording for that. The download on the machine checks all of it again, and the shares of the speech.
+Before it pays for a machine, the script checks from the site's records that the first day of the series has come, that its notice is not too old, that a training is allowed now, and that enough volunteers are in. It fetches no recording for that. The download on the machine checks all of it again, and the shares of the speech.
 
 The script refuses regions outside the EU, as the volunteers were promised. Every run has a hard time limit (`--max-hours`, 6 by default; about €17 at most on one H100):
 
@@ -132,20 +138,22 @@ On the GPU machine:
 - A model file that has not passed its checks yet stays on the encrypted disk, outside the folder that is copied back. The one exception is the checkpoint you ask for with `--keep-checkpoint`: it comes back also when the release is refused, it holds a volunteer's voice, and it is never to be published.
 - Your computer sets the machine's SSH host key. It is not trusted at first contact.
 
-**A test without a release.** A release needs at least 5 volunteers, and no option lifts that. To try a training with your own voice only, pass `--no-release` to `gcore train` (or to `quenya_tts.train`). It is for the maintainer's own voice and nobody else's: volunteers agreed only to the training of models that can be published later, and this one never can be. So it is refused when the data holds more than one volunteer, and so is every later training from its checkpoint or in its folder. The tools count the volunteers; they cannot tell whose voice the one is. On Gcore the count comes right after the download, before any training: once other volunteers have recordings that a training may use, such a run stops there. The rules about when a training may start stay the same, "include me" included (`--series`): the site's texts make no exception for this test. The run makes no release and no samples; the logs and `training.json` come back, and the checkpoint if you add `--keep-checkpoint`. The model is marked as never publishable (`never_publish` in `training.json`). `publish` refuses it, and also every model trained from its checkpoint or in its folder, for good.
+**A test without a release.** A release needs at least 5 volunteers, and no option lifts that. To try a training with your own voice only, pass `--no-release` to `gcore train` (or to `quenya_tts.train`). It is for the maintainer's own voice and nobody else's: volunteers agreed only to the training of models that can be published later, and this one never can be. So it is refused when the data holds more than one volunteer, and so is every later training from its checkpoint or in its folder. The tools count the volunteers; they cannot tell whose voice the one is. On Gcore the count comes right after the download, before any training: once other volunteers have recordings that a training may use, such a run stops there. The rules about when a training may start stay the same, the notice included (`--series`): the site's texts make no exception for this test. The run makes no release and no samples; the logs and `training.json` come back, and the checkpoint if you add `--keep-checkpoint`. The model is marked as never publishable (`never_publish` in `training.json`). `publish` refuses it, and also every model trained from its checkpoint or in its folder, for good.
 
-**A training that is repeated.** If someone said no in the model test, took their yes back or did not answer in their time, that model is not published. The training can be repeated without them. Nobody is asked "include me" again for it:
+**A training that is repeated.** If someone said no in the model test, took their yes back or did not answer in their time, that model is not published. The training can be repeated without them. It needs no new notice:
 
 ```
 python -m quenya_tts.gcore train --series 2027-a --without-test 2027-a-1a2b3c4d --ssh-key-name my-mac -o ~/quenya-runs
 ```
 
-It takes the same recordings as the model of that test, without everyone who said no, took a yes back, is gone, took "include me" back, or let their own time run out without an answer. No new people and no new recordings come in. It starts only once the test is closed (the site does that at its daily step, once a no is 24 hours old, so that the person can still change it, or once somebody's time is over), and it is refused when fewer than 5 volunteers are left, or one has more than half of the speech. Whoever still had time when the test was closed did not fail to answer: they stay in. The new model gets a test of its own, and everyone in it is asked again. Once a model of the series was published, the next training is a new series, with a new question.
+It takes the same recordings as the model of that test, without everyone who said no, took a yes back, is gone, left the series, or let their own time run out without an answer. No new people and no new recordings come in. It starts only once the test is closed (the site does that at its daily step, once a no is 24 hours old, so that the person can still change it, or once somebody's time is over), and it is refused when fewer than 5 volunteers are left, or one has more than half of the speech. Whoever still had time when the test was closed did not fail to answer: they stay in. The new model gets a test of its own, and everyone in it is asked again. Once a model of the series was published, the next training is a new series, with a new notice.
+
+Each repeat costs up to about €17 for the machine and about 32 days. Silent people are only found in the model test, so expect repeats. For 10 volunteers, our estimate is that the first test ends with everyone's yes in about 35% of cases if each says yes with a chance of 90%, and in about 11% at 80%. On average that makes about 1.8 and 2.2 tests, counting only the cases that end in a publication, and only if people say yes more often after the first test: 97% and 95%. If 80% say yes in every test, about half of the projects with 10 volunteers never publish, and the others need about 2.5 tests. All these chances are assumed, not measured.
 
 Training on volunteer recordings works only after a gated download. `python -m quenya_tts.volunteers download`:
 
 - leaves out volunteers whose account was deleted, volunteers whose consent is older than the version the site requires now, and volunteers who did not tick the consent to training and testing (`train_and_test`). Consents under other names, from earlier terms, do not count. It also leaves out people whose invitation to the site was ended while their data was kept;
-- with `--for-training --series <name>`, also leaves out recordings accepted fewer than `recording_wait_days` (30) days ago, and everyone who did not say "include me" for that series. It refuses before that question has closed. `--without-test <test>` repeats an earlier training of the series, as above. How many people are left out for their answers is printed, never who;
+- with `--for-training --series <name>`, also leaves out recordings accepted fewer than `recording_wait_days` (30) days ago, and everyone who left that series, got no notice in time or is paused. It refuses before the first day of the series, and when the notice is too old. `--without-test <test>` repeats an earlier training of the series, as above. How many people are left out for each of these reasons is printed, never who;
 - with `--for-training`, checks the size of the group right after the download, and then writes `training-allowed.json`, with the series, the list of the recordings it may train on and the full ids of their volunteers (private). Without that file nothing can be trained on the download. A single volunteer is let through, for a test with `--no-release`;
 - with `--runs <folder>`, cleans what earlier Gcore runs brought back: kept checkpoints that may hold the voice of someone whose account was deleted since, kept checkpoints older than `--checkpoint-days` (90) in any case, and the released model file of runs that learned from someone who has since withdrawn their consent, or who has since taken back a consent to the publication of models under the terms of 2026-12-19 and before. It also deletes the released model file whose model test ended without a yes from everyone, or to which somebody took their yes back;
 - writes `rules.json`, the site's rules in force, and `volunteers.tsv`, one row per recording, with the name to credit the volunteer by. Neither says anything about publishing a model;
@@ -160,7 +168,7 @@ Training on volunteer recordings works only after a gated download. `python -m q
 A training refuses:
 
 - the `Volunteers` corpus without a `training-allowed.json` younger than 24 hours: the site tells volunteers that a training fetches its recordings at most a day before it starts;
-- a `training-allowed.json` that names no series, or one whose question "include me" had not closed before the download;
+- a `training-allowed.json` that names no series, or one from before the first day of its series;
 - a checkpoint or a model folder that heard recordings which are not in the download: whoever is left out now must not come back through an earlier model;
 - `Volunteers` together with any other corpus, also through a checkpoint or a model folder that heard one;
 - `--wandb` with the `Volunteers` corpus: it would send training logs of volunteers' voices to an outside service;
@@ -235,7 +243,7 @@ python -m quenya_tts.model_tests published --test 2027-a-1a2b3c4d
 python -m quenya_tts.model_tests close --test 2027-a-1a2b3c4d
 ```
 
-- `open` refuses a release that did not pass both automatic tests as the file is now, and one whose private `training.json` is not in the folder above it. That file says whom to ask. It also refuses when somebody in the model can no longer sign in, or had not said "include me" for the series when the recordings were fetched. Whoever took it back after that is asked like everyone else. It names the test after the series and the start of the model file's SHA-256. The site then e-mails everyone at its next daily step, once the test voice is ready. Each person has 30 days from that e-mail.
+- `open` refuses a release that did not pass both automatic tests as the file is now, and one whose private `training.json` is not in the folder above it. That file says whom to ask. It also refuses when somebody in the model can no longer sign in, or when somebody's recordings could not be used for the series at the time they were fetched. Whoever left the series after that is asked about the model like everyone else. It names the test after the series and the start of the model file's SHA-256. The site then e-mails everyone at its next daily step, once the test voice is ready. Each person has 30 days from that e-mail.
 - `list` names the tests that are open now, with their dates and numbers. It changes nothing.
 - `status` says how many were asked, heard the model, and said yes or no, and the verdict: `yes`, `no` or `open`. It is `yes` only when everybody said yes to this file, can still sign in, and has no days left. One no, one yes taken back, one account gone or one person silent to the end makes it `no`.
 - `may-publish` is the question to ask right before a publication. It reads everything again, from the storage and from the disk, and ends with an error unless all of it holds. It also refuses a `voice.json` that is not the one the test was opened with, and a yes from someone who never heard the model as far as the storage shows.
@@ -258,7 +266,7 @@ For a release you keep outside the runs folder, put the run's `training.json` on
 
 ### What is published, and when
 
-**Today nothing can be published.** "Include me", the imitation test and the model test are built, but not released: the limits of the imitation test are provisional, its outsiders are not chosen, the licence text is missing, and no volunteer was ever asked anything by these tools.
+**Today nothing can be published.** The notice, the imitation test and the model test are built, but not released: the limits of the imitation test are provisional, its outsiders are not chosen, the licence text is missing, and no volunteer ever got a notice or a question through these tools.
 
 The model file and audio made with it are published together, and nothing made with the model before. All of this is needed first:
 

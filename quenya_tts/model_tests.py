@@ -1,17 +1,23 @@
 """
-The volunteers' two answers that a training and a publication need, on the side of the tools. The recording site
-(https://github.com/brunopacheco1/quenya-voices) asks the people, and this module opens the questions, reads the
-answers and works out what they allow. It needs the storage settings (see quenya_tts.volunteers) and only the
-packages of requirements-fetch.txt, and it loads no speech model.
+What a training and a publication need to know from the volunteers, on the side of the tools. The recording site
+(https://github.com/brunopacheco1/quenya-voices) writes to the people, and this module announces a series of trainings,
+opens the model tests, reads what people said and works out what it allows. It needs the storage settings (see
+quenya_tts.volunteers) and only the packages of requirements-fetch.txt, and it loads no speech model.
 
-"Include me", before a new series of trainings. Everyone with accepted recordings is asked by e-mail, and only the
-recordings of those who said "in" before the question closed, and did not take it back since, are used. No answer means
-no. An "out" counts whenever it was given, also after the closing day: for every training that has not fetched its
-recordings yet. A model that is trained already is handled by the model test. A series is one training and, if its model
-is not published, the trainings that repeat it with fewer people:
+There are two consents: step 1, before recording, to train and test (quenya_tts.volunteers reads it), and step 2, a yes to
+one exact model before it is published. The notice before a training is not a third one. It is information, and a way to
+leave one's recordings out of one series.
 
-    python -m quenya_tts.model_tests ask --series 2027-a       # opens the question; it closes after include_me_days
-    python -m quenya_tts.model_tests asked --series 2027-a     # how many answered what
+The notice, before a new series of trainings. The site e-mails everyone with accepted recordings about 14 days before the
+first training. They do not have to do anything. Whoever leaves their recordings out is not used in that series: an "out"
+counts whenever it was given, for every training that has not fetched its recordings yet, and can be undone until the day
+the first training can start. Whoever got no notice at least 7 days before that day is not used either, and neither is
+anyone whose recordings are paused (is_paused). A notice does not last for ever either: no training starts later than
+START_WITHIN_DAYS after that day. A series is one training and, if its model is not published, the trainings that repeat
+it with fewer people:
+
+    python -m quenya_tts.model_tests announce --series 2027-a     # the first training can start training_notice_days later
+    python -m quenya_tts.model_tests announced --series 2027-a    # how many got the notice, left, or are paused
 
 The model test (step 2 of the consent), before a model is published. Everyone whose recordings trained it hears it on
 the site and says yes or no to that exact file. All must say yes, or it is not published:
@@ -30,15 +36,15 @@ from memory. What it cannot see is in README.md, under "What is published, and w
 
 If a model is not published, the training can be repeated without those who said no, took a yes back, are gone, or let
 their own time run out without an answer. Whoever still had time when the test was closed (somebody else had said no,
-say) did not fail to answer: they stay in. No new question is needed, nobody and nothing new comes in
+say) did not fail to answer: they stay in. No new notice is needed, nobody and nothing new comes in
 (quenya_tts.volunteers download --series 2027-a --without-test <test>), and everybody who is in is asked again about the
 new model.
 
 What is stored, encrypted like everything of the site, with one writer for each object:
 
-    trainings/<series>.json                              here: {series, opened_at, closes_at}
-    volunteers/<v>/trainings/<series>/<stamp>.json       the site: {answer: "in" | "out", at, wording}
-    volunteers/<v>/trainings/<series>/mails.json         the site
+    trainings/<series>.json                              here: {series, opened_at, starts_at}
+    volunteers/<v>/trainings/<series>/<stamp>.json       the site: {choice: "out" | "in", at, wording}
+    volunteers/<v>/trainings/<series>/mails.json         the site: {notified_at}
     model-tests/<test>.json                              here: {test, series, model_sha256, opened_at, volunteers: how
                                                          many, seconds, results, voice_sha256: that of the release's
                                                          voice.json}. It names nobody
@@ -72,8 +78,13 @@ HASH_IN_NAME = 8  # characters of the model file's SHA-256 in the name of its te
 SERIES_LENGTH = 80 - 1 - HASH_IN_NAME  # so that <series>-<hash> is a name too
 # How old a no must be before a test is closed for it: until then the person can still change it, as the site's texts say
 HOURS_TO_CHANGE_A_NO = 24
-# What the site's texts promise at the least for "include me" (include_me_days in its site.json)
-INCLUDE_ME_DAYS = 14
+# What the site's texts promise: about how long before the first training of a series the notice leaves, and how long
+# before it somebody must have got it to be used (training_notice_days and training_notice_minimum_days in its site.json)
+NOTICE_DAYS = 14
+NOTICE_MINIMUM_DAYS = 7
+# How long a notice holds: a training starts at most this long after the first day of its series, and a repeated one after
+# the end of the last model test of the series. Later, people may not remember the notice: it takes a new series
+START_WITHIN_DAYS = 60
 # What is stored for one person is as long as this, in bytes, or as a multiple of it. The same as on the site
 PADDED_TO = 4096
 # A recording's speaker name in training.json: "v", the first 8 characters of its volunteer's id, "_", its own id
@@ -109,16 +120,16 @@ def is_after(erasure, text):
     return at is not None and ended is not None and at > ended
 
 
-def newest_answer(answers, yes):
+def newest_answer(answers, yes, field="answer"):
     """
-    The newest of these answers, or None. One without a readable time counts as the newest of all, and of two with
-    the same time the one that is not `yes`: when in doubt, it is not a yes.
+    The newest of these answers, or None (field: where a record says it). One without a readable time counts as the
+    newest of all, and of two with the same time the one that is not `yes`: when in doubt, it is not a yes.
     """
     def when(record):
         return time_of(record.get("at")) or volunteers.UNKNOWN_TIME
     best = None
     for record in answers:
-        if best is None or when(record) > when(best) or (when(record) == when(best) and best.get("answer") == yes):
+        if best is None or when(record) > when(best) or (when(record) == when(best) and best.get(field) == yes):
             best = record
     return best
 
@@ -361,7 +372,7 @@ def read_test(bucket, name, invited=None):
     return ModelTest(name, test, published, closed, [person for person in people if person is not None])
 
 
-# ---- "Include me", and who a training may use ----
+# ---- The notice before a series, and who a training may use ----
 
 def read_series(bucket, series):
     """The record of a series of trainings. Raises Refused when there is none, or it is unclear."""
@@ -369,58 +380,109 @@ def read_series(bucket, series):
         raise Refused(f"{series!r} is not the name of a series: use letters, digits, dots, hyphens and underscores")
     record = read(bucket, f"trainings/{series}.json")
     if record is None:
-        raise Refused(f"nobody was asked about a series {series!r}: open the question first (python -m "
-                      f"quenya_tts.model_tests ask --series {series})")
-    opened, closes = time_of(record.get("opened_at")), time_of(record.get("closes_at"))
-    if record.get("series") != series or opened is None or closes is None or not opened < closes:
-        raise Refused(f"the record of the series {series} is not complete: ask again with a new series")
+        raise Refused(f"no series {series!r} was announced: announce it first (python -m quenya_tts.model_tests "
+                      f"announce --series {series})")
+    opened, starts = time_of(record.get("opened_at")), time_of(record.get("starts_at"))
+    if record.get("series") != series or opened is None or starts is None or not opened < starts:
+        raise Refused(f"the record of the series {series} is not complete: announce a new series")
     return record
 
 
-def training_answer(bucket, volunteer, record, trained_at=None):
+def start_by(record, closed=()):
+    """Until when a training of the series of this record can start. closed: when its model tests were closed."""
+    return max([time_of(record["starts_at"]), *closed]) + datetime.timedelta(days=START_WITHIN_DAYS)
+
+
+def has_left(bucket, volunteer, record, erasure, trained_at=None):
     """
-    A person's answer to "include me" for the series of this record: "in", "out", or None. A yes counts only from
-    before the closing time, a no whenever it was given. The site tells whoever takes a yes back that no training
-    prepared after that uses their recordings. So a no that stands under any other series, and is not older than the yes
-    to this one, takes that yes back too. Nothing counts from before a
-    deletion of their account. trained_at: for a model that is trained already, when its recordings were fetched.
-    What was said after that is not looked at: the model test asks about the model.
+    Whether this person left their recordings out of the series of this record: their newest choice is not "in". An
+    "in" only undoes an "out", and only until the day the first training can start; an "out" counts whenever it was given.
+    No choice from before a deletion of their account counts (erasure: its record, or None), and a choice without a
+    readable time is an "out". trained_at: for a model that is trained already, when its recordings were fetched. What
+    was chosen after that is not looked at: the model test asks about the model.
     """
-    place = f"volunteers/{volunteer}/trainings/"
-    erasure = read(bucket, f"erasures/{volunteer}.json")
-    answers = {}
+    place, starts = f"volunteers/{volunteer}/trainings/{record['series']}/", time_of(record["starts_at"])
+    choices = []
     for key, _ in bucket.keys(place):
-        series, _, name = key[len(place):].partition("/")
-        answer = read(bucket, key) if name != "mails.json" else None
-        if answer is None or not is_after(erasure, answer.get("at")):
+        choice = read(bucket, key) if key != f"{place}mails.json" else None
+        if choice is None:
             continue
-        if trained_at is not None and (time_of(answer.get("at")) or trained_at) > trained_at:
-            continue
-        answers.setdefault(series, []).append(answer)
+        at = time_of(choice.get("at"))
+        if at is None:
+            choices.append({"choice": "out"})
+        elif (is_after(erasure, choice["at"]) and not (trained_at is not None and at > trained_at)
+                and not (choice.get("choice") == "in" and at >= starts)):
+            choices.append(choice)
+    newest = newest_answer(choices, "in", "choice")
+    return newest is not None and newest.get("choice") != "in"
 
-    def standing(series, closes):
-        def counts(answer):
-            at = time_of(answer.get("at"))
-            return answer.get("answer") != "in" or (at is not None and closes is not None and at < closes)
-        return newest_answer(filter(counts, answers.get(series, ())), "in")
 
-    own = standing(record["series"], time_of(record["closes_at"]))
-    if own is None or own.get("answer") != "in":
-        return None if own is None else "out"
-    for series in answers.keys() - {record["series"]}:
-        other = standing(series, time_of((read(bucket, f"trainings/{series}.json") or {}).get("closes_at")))
-        if other is not None and other.get("answer") != "in" and newest_answer([own, other], "in") is other:
-            return "out"
-    return "in"
+def notified_in_time(bucket, volunteer, record, erasure):
+    """Whether the site noted that the notice about this series reached this person early enough, in this account."""
+    at = (read(bucket, f"volunteers/{volunteer}/trainings/{record['series']}/mails.json") or {}).get("notified_at")
+    latest = time_of(record["starts_at"]) - datetime.timedelta(days=NOTICE_MINIMUM_DAYS)
+    return is_after(erasure, at) and volunteers.read_time(at) <= latest
+
+
+def is_paused(bucket, volunteer, erasure, now):
+    """
+    Whether this person's recordings are paused at this moment: they let their own time run out in a model test, of any
+    series, and have not said since that their recordings can be used. They say it with "Use my recordings again" on the
+    site, or by choosing to keep the recordings for later models after a no or a yes taken back. Both are stored as an
+    answer with "keep": true. What they say about a model itself ends no pause, a yes included. The same rule as pauseOf
+    in the site's src/answers.js (both run tests/pause-cases.json), and stricter where a record is missing or unclear: a
+    test that nothing says the end of counts as closed now, because the site notes that only at its daily step; someone
+    whose record does not say until when they had time counts as having had all of it; and an answer without a readable
+    time counts as none. erasure: as in has_left.
+    """
+    place = f"volunteers/{volunteer}/model-tests/"
+    silent, allowed = [], []
+    for name in sorted({key[len(place):].split("/")[0] for key, _ in bucket.keys(place)}):
+        answers = [read(bucket, key) or {} for key, _ in bucket.keys(f"{place}{name}/answers/")]
+        answers = [(time_of(record.get("at")), record) for record in answers if is_after(erasure, record.get("at"))]
+        answers = [(at, record) for at, record in answers if at is not None and at <= now]
+        allowed += [at for at, record in answers if record.get("keep") is True and record.get("answer") != "yes"]
+        mails = read(bucket, f"{place}{name}/mails.json") or {}
+        ends = [mails.get("closed_at")]
+        if read(bucket, f"{place}{name}/invited.json") is not None:
+            ends.append((read(bucket, f"model-tests/{name}-closed.json") or {}).get("at"))
+        elif volunteers.read_time(ends[0]) > now:
+            continue  # the site's restore leaves out the invitation: since then they could not answer any more
+        end = min(now, *map(volunteers.read_time, ends))
+        if not answers and is_after(erasure, mails.get("opened_at")) and ran_out({"mails": mails}, end):
+            silent.append(end)
+    return bool(silent) and not (allowed and max(allowed) > max(silent))
+
+
+# Why somebody's recordings are not used in a series. Only ever printed with a number of people
+NOT_IN_SERIES = {
+    "left": "they left their recordings out of the series {name}",
+    "paused": "their recordings are paused: they did not answer in a model test in their time, and since then have not "
+              "said that we can use them",
+    "no notice": f"they got no notice about the series {{name}} at least {NOTICE_MINIMUM_DAYS} days before its first day"}
+
+
+def why_not(bucket, volunteer, record, now, trained_at=None):
+    """
+    Which of NOT_IN_SERIES keeps this person's recordings out of the series of this record, or None. now: when the
+    recordings are fetched. trained_at: for a model that is trained already, when they were (has_left).
+    """
+    erasure = read(bucket, f"erasures/{volunteer}.json")
+    if has_left(bucket, volunteer, record, erasure, trained_at):
+        return "left"
+    if is_paused(bucket, volunteer, erasure, now if trained_at is None else trained_at):
+        return "paused"
+    return None if notified_in_time(bucket, volunteer, record, erasure) else "no notice"
 
 
 class Series:
     """
-    Whose recordings a training of this series may use: those who said "include me" before the question closed and did
-    not take it back since. When the series had a model test before, whoever said no in it, took a yes back, is gone, or
-    let their own time run out is left out too. Raises Refused when no training may start:
-    - the question is not closed yet, or was never asked;
-    - a model of the series was published: what comes after it is a new series, with a new question;
+    Whose recordings a training of this series may use: those who got the notice in time, did not leave their recordings
+    out, and whose recordings are not paused. When the series had a model test before, whoever said no in it, took a yes
+    back, is gone, or let their own time run out is left out too. Raises Refused when no training may start:
+    - the first day of the series has not come yet, or it was never announced;
+    - its notice is too old (START_WITHIN_DAYS);
+    - a model of the series was published: what comes after it is a new series, with a new notice;
     - a model test of the series is not over yet;
     - there was one, and without_test does not say which training is repeated.
     without_test: the test of that training. Then only the recordings that trained its model count.
@@ -428,15 +490,16 @@ class Series:
 
     def __init__(self, bucket, name, now, without_test=None, repeats=True):
         """repeats: False to look at a series without training on it (open_test), which needs no without_test."""
-        self.bucket, self.record, self.name = bucket, read_series(bucket, name), name
-        if not time_of(self.record["closes_at"]) <= now:
-            raise Refused(f"people can still answer \"include me\" for the series {name}, until {self.record['closes_at']}")
+        self.bucket, self.record, self.name, self.now = bucket, read_series(bucket, name), name, now
+        if not time_of(self.record["starts_at"]) <= now:
+            raise Refused(f"the first training of the series {name} can start on {self.record['starts_at']}, as the notice "
+                          "to the volunteers says")
         invited = invitations(bucket)
         self.tests = {test: read_test(bucket, test, invited) for test in tests_with(bucket, "series", name)}
         for test in self.tests.values():
             if test.published is not None:
-                raise Refused(f"a model of the series {name} was published: the next training is a new series, and "
-                              "everyone is asked again")
+                raise Refused(f"a model of the series {name} was published: the next training is a new series, with "
+                              "a new notice")
             if not test.stopped():
                 raise Refused(f"everyone said yes to the model of the test {test.name}" if test.verdict(now) == "yes" else
                               f"the model test {test.name} of this series is not over yet. The site ends it at its daily "
@@ -449,6 +512,11 @@ class Series:
             raise Refused(f"the series {name} had a model test already, so a training can only repeat an earlier one "
                           "with fewer people: say which test, with --without-test. The tests of this series: "
                           f"{', '.join(sorted(self.tests))}")
+        if repeats:
+            latest = start_by(self.record, self.closed_at.values())
+            if now > latest:
+                raise Refused(f"the notice about the series {name} is too old: a training of it could start until "
+                              f"{stamp(latest)}. Announce a new series")
         # {volunteer id: the ids of their recordings}, when a training is repeated
         self.repeated = None if without_test is None else self._recordings(self.tests[without_test])
 
@@ -460,18 +528,16 @@ class Series:
             if not isinstance(names, list) or not names or not all(
                     isinstance(name, str) and volunteers.PLAIN_NAME.fullmatch(name) for name in names):
                 raise Refused(f"the invitations to the model test {test.name} do not say which recordings trained its "
-                              "model, so that training cannot be repeated: ask again with a new series")
+                              "model, so that training cannot be repeated: announce a new series")
             found[person["volunteer"]] = set(names)
         return found
 
     def problem(self, volunteer, trained_at=None):
         """
-        Why this person's recordings may not be used, or None. Reads their answers afresh. Never print it with an id.
-        trained_at: for a model that is trained already (training_answer).
+        Why this person's recordings may not be used, or None. Reads what they said afresh. Never print it with an id.
+        trained_at: for a model that is trained already (why_not).
         """
         try:
-            if training_answer(self.bucket, volunteer, self.record, trained_at) != "in":
-                return f"they did not say \"include me\" for the series {self.name}, or took it back"
             if self.repeated is not None and volunteer not in self.repeated:
                 return "their recordings did not train the model of that test"
             for test in self.tests.values():
@@ -480,49 +546,51 @@ class Series:
                 if person is not None and (is_gone(person) or answer == "no" or (
                         answer is None and ran_out(person, self.closed_at[test.name]))):
                     return "they said no in a model test of this series, or did not answer in their time"
+            reason = why_not(self.bucket, volunteer, self.record, self.now, trained_at)
         except Refused:
-            return "their answers cannot be read"
-        return None
+            return "what they said cannot be read"
+        return NOT_IN_SERIES[reason].format(name=self.name) if reason else None
 
     def uses(self, volunteer, recording):
         return self.repeated is None or recording in self.repeated.get(volunteer, ())
 
 
-def ask(bucket, series, now):
-    """Opens the question "include me" for a new series. Returns its record."""
+def announce(bucket, series, now):
+    """Announces a new series: the site sends the notice. Returns its record."""
     if not NAME.fullmatch(series) or len(series) > SERIES_LENGTH:
         raise Refused(f"{series!r} cannot be the name of a series: use letters, digits, dots, hyphens and underscores, "
                       f"starting with a letter or a digit, and at most {SERIES_LENGTH} characters")
     if read(bucket, f"trainings/{series}.json") is not None:
-        raise Refused(f"people were already asked about a series {series!r}. Every new series needs a new name")
+        raise Refused(f"a series {series!r} was announced already. Every new series needs a new name")
     if any(f"/trainings/{series}/" in key for key, _ in bucket.keys("volunteers/")):
-        raise Refused(f"there are answers for a series {series!r} already, but no question. Use another name")
-    days = (bucket.read_json("stats/rules.json") or {}).get("include_me_days")
-    if type(days) is not int or days < INCLUDE_ME_DAYS:
-        raise Refused("the site's rules (stats/rules.json) do not give people at least "
-                      f"{INCLUDE_ME_DAYS} days to answer (include_me_days), so the site that runs cannot ask them yet")
-    record = {"series": series, "opened_at": stamp(now), "closes_at": stamp(now + datetime.timedelta(days=days))}
+        raise Refused(f"volunteers have records of a series {series!r} already, but it has none itself. Use another name")
+    days = (bucket.read_json("stats/rules.json") or {}).get("training_notice_days")
+    if type(days) is not int or days < NOTICE_DAYS:
+        raise Refused(f"the site's rules (stats/rules.json) do not give people at least {NOTICE_DAYS} days between the "
+                      "notice and the training (training_notice_days), so the site that runs cannot send it yet")
+    record = {"series": series, "opened_at": stamp(now), "starts_at": stamp(now + datetime.timedelta(days=days))}
     put(bucket, f"trainings/{series}.json", record)
     return record
 
 
-def asked(bucket, series, now):
-    """How many answered what to "include me", as lines of text. Numbers only."""
+def announced(bucket, series, now):
+    """Where the notice about a series stands, as lines of text. Numbers only."""
     record = read_series(bucket, series)
-    counts = {"asked": 0, "in": 0, "out": 0, None: 0}
-    can_answer = 0
+    counts, notified = dict.fromkeys((None, *NOT_IN_SERIES), 0), 0
     for volunteer in sorted({volunteer for volunteer, _ in volunteers.accepted_markers(bucket)}):
         account = read_account(bucket, volunteer)
-        if is_gone({**account, "invited": {"opened_at": record["closes_at"]}}):
+        if is_gone({**account, "invited": {"opened_at": record["starts_at"]}}):
             continue
-        can_answer += 1
         mails = read(bucket, f"volunteers/{volunteer}/trainings/{series}/mails.json") or {}
-        counts["asked"] += bool(mails.get("asked_at"))
-        counts[training_answer(bucket, volunteer, record)] += 1
-    closed = time_of(record["closes_at"]) <= now
-    return [f"The question for the series {series} {'closed' if closed else 'is open. It closes'} on {record['closes_at']}.",
-            f"People with accepted recordings who can still sign in: {can_answer}. Asked by e-mail: {counts['asked']}.",
-            f"Include me: {counts['in']}. No, or taken back: {counts['out']}. No answer{'' if closed else ' yet'}: {counts[None]}."]
+        notified += bool(mails.get("notified_at"))
+        counts[why_not(bucket, volunteer, record, now)] += 1
+    started = time_of(record["starts_at"]) <= now
+    return [f"The series {series} was announced on {record['opened_at']}. Its first training {'could' if started else 'can'} "
+            f"start on {record['starts_at']}. After {stamp(start_by(record))} it is too late for it: announce a new series.",
+            f"People with accepted recordings whose account and invitation stand: {sum(counts.values())}. Notified by "
+            f"e-mail: {notified}.",
+            f"In the series as things are now: {counts[None]}. Left out by themselves: {counts['left']}. Paused: "
+            f"{counts['paused']}. No notice in time{'' if started else ' yet'}: {counts['no notice']}."]
 
 
 # ---- Opening a model test ----
@@ -599,10 +667,11 @@ def open_test(bucket, release, series, now):
         if is_gone({**read_account(bucket, volunteer), "invited": {"opened_at": opened_at}}):
             raise Refused("the account of someone in this model is gone, or their invitation to the site was ended. They "
                           "cannot say yes, so this model is never published: train again without them")
-        # whoever took "include me" back after this training is asked: a no here stops the model
+        # whoever left the series after this training is asked about the model like everyone: a no here stops it
         if chosen.problem(volunteer, fetched_at):
-            raise Refused("someone in this model did not say \"include me\" for this series before it was trained, or said "
-                          "no or nothing in an earlier test of it: train again without them")
+            raise Refused("the recordings of someone in this model could not be used for this series when it was trained "
+                          "(they had left it, were paused, or got no notice in time), or they said no or nothing in an "
+                          "earlier test of it: train again without them")
     for volunteer in people:
         look_at(volunteer)
     record = {"test": name, "series": series, "model_sha256": sha256, "opened_at": opened_at, "volunteers": len(people),
@@ -851,8 +920,8 @@ def remove_ended(tests, paths, now):
 # ---- The commands ----
 
 def main():
-    parser = argparse.ArgumentParser(description="Ask volunteers before a series of trainings, and before a model is "
-                                                 "published. It prints numbers, never who.")
+    parser = argparse.ArgumentParser(description="Announce a series of trainings to the volunteers, and ask them "
+                                                 "before a model is published. It prints numbers, never who.")
     parser.add_argument("--bucket", default=os.environ.get("STORAGE_BUCKET", volunteers.BUCKET))
     commands = parser.add_subparsers(dest="command", required=True)
 
@@ -862,9 +931,10 @@ def main():
             found.add_argument(f"--{option}", required=True, help=meaning)
     series, test = "the name of the series of trainings", "the name of the model test, as \"open\" gave it"
     release = "the folder that quenya_tts.publish made, with the training.json of its run one folder above it"
-    command("ask", "open the question \"include me\" for a new series of trainings: the site e-mails everyone with "
-                   "accepted recordings", series=series)
-    command("asked", "how many people answered what to \"include me\"", series=series)
+    command("announce", "announce a new series of trainings: the site e-mails the notice to everyone with accepted "
+                        "recordings, and nothing of the series is trained before its first day", series=series)
+    command("announced", "how many people got the notice about a series, left their recordings out, or are paused",
+            series=series)
     command("open", "open the model test of a release that passed both automatic tests: the site asks everyone whose "
                     "recordings trained it", release=release, series=series)
     command("list", "the model tests that are open now: dates and numbers. It changes nothing")
@@ -878,12 +948,13 @@ def main():
     bucket = volunteers.Bucket.from_environment(args.bucket)
     now = datetime.datetime.now(datetime.timezone.utc)
     try:
-        if args.command == "ask":
-            record = ask(bucket, args.series, now)
-            print(f"The question for the series {args.series} is open until {record['closes_at']}. The site e-mails "
-                  "people at its next daily step. No training of this series can start before it closes.")
-        elif args.command == "asked":
-            print("\n".join(asked(bucket, args.series, now)))
+        if args.command == "announce":
+            record = announce(bucket, args.series, now)
+            print(f"The series {args.series} is announced. Its first training can start on {record['starts_at']}. The site "
+                  "e-mails people the notice at its next daily step, and they do not have to do anything. Look at the "
+                  f"numbers before you train: python -m quenya_tts.model_tests announced --series {args.series}")
+        elif args.command == "announced":
+            print("\n".join(announced(bucket, args.series, now)))
         elif args.command == "open":
             record = open_test(bucket, args.release, args.series, now)
             print(f"The model test {record['test']} is open, for {record['volunteers']} volunteers. The site e-mails "

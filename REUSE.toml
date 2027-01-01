@@ -20,6 +20,8 @@ path = [
     "tests/test_serve.py",
     # the same file as test/model-test-cases.json in quenya-voices
     "tests/model-test-cases.json",
+    # the same file as test/pause-cases.json in quenya-voices
+    "tests/pause-cases.json",
 ]
 precedence = "aggregate"
 SPDX-FileCopyrightText = "2026 Bruno Pacheco (https://bruno.pacheco.lu)"

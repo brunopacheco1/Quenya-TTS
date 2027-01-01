@@ -31,8 +31,8 @@
 #   NO_RELEASE      1 trains for a test with the maintainer's own voice and makes no release: the model is marked as
 #                 never publishable (train --no-release), so the licence is not checked, and nothing reads with it.
 #                 It is refused when the download holds more than one volunteer
-#   SERIES          the series of trainings people were asked about ("include me"). The download refuses before that
-#                 question has closed, and takes only the recordings of those who said yes to it
+#   SERIES          the series of trainings that was announced to the volunteers. The download refuses before its first
+#                 day, and leaves out whoever left the series, got no notice in time or is paused
 #   WITHOUT_TEST    empty, or the model test whose training this run repeats: the same recordings, without everyone who
 #                 said no in that test, took a yes back, is gone, or let their own time run out
 #   STORAGE_ENDPOINT, STORAGE_REGION, STORAGE_ACCESS_KEY_ID, STORAGE_SECRET_ACCESS_KEY, STORAGE_KEY   (fetch only)
@@ -59,7 +59,7 @@ case "${NO_RELEASE:-0}" in
     *) fail "NO_RELEASE must be 0 or 1, not '${NO_RELEASE}'." ;;
 esac
 NAME='^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$'
-[[ "${SERIES:-}" =~ $NAME ]] || fail "SERIES must name the series of trainings that people were asked about, not '${SERIES:-}'."
+[[ "${SERIES:-}" =~ $NAME ]] || fail "SERIES must name the series of trainings that was announced to the volunteers, not '${SERIES:-}'."
 DOWNLOAD_OPTIONS=(--for-training --series "$SERIES")
 if [ -n "${WITHOUT_TEST:-}" ]; then
     [[ "$WITHOUT_TEST" =~ $NAME ]] || fail "WITHOUT_TEST must name a model test, not '$WITHOUT_TEST'."
@@ -130,7 +130,7 @@ echo "== Fetching the accepted recordings"
 python3 -m venv "$RUN/fetch"
 "$RUN/fetch/bin/pip" install -q --disable-pip-version-check --require-hashes --only-binary :all: \
     -r requirements-fetch.txt
-# It ends with an error, and with it the run, when the series is not closed or too few people are left to train on.
+# It ends with an error, and with it the run, when the series cannot start yet or too few people are left to train on.
 "$RUN/fetch/bin/python" -m quenya_tts.volunteers download -o "$RUN/volunteers" "${DOWNLOAD_OPTIONS[@]}" | tee "$OUT/download.log"
 # The keys are not needed any more. The rest runs in a session of its own that never gets them (PHASE=train).
 unset STORAGE_ENDPOINT STORAGE_REGION STORAGE_ACCESS_KEY_ID STORAGE_SECRET_ACCESS_KEY STORAGE_KEY

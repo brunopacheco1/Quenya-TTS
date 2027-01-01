@@ -36,12 +36,14 @@ that person, as the pretrained Toucan model already can. The licence forbids doi
 - **Volunteer recordings** made on the [Quenya Voices](https://github.com/brunopacheco1/quenya-voices) site.
   Volunteers are invited, are 18 or older and record only their own voice. A reviewer accepts each recording before
   it is used. The recordings themselves are never published.
-- **Consent in two steps.** Step 1, before recording, is consent to training and testing, and no yes to publishing.
+- **Two steps, two consents.** Step 1, before recording, is consent to training and testing, and no yes to publishing.
   Step 2 is about one exact model file: everyone whose recordings trained it hears it read sentences they type, and
   then says yes or no. All must say yes. One no, or no answer within 30 days, and that model is not published. A yes
   never carries over to another model.
-- **Who is in a training.** Before each new series of trainings, everyone with accepted recordings is asked by e-mail.
-  Only the recordings of those who say "include me" are used.
+- **Who is in a training.** About 14 days before the first training of each new series, the volunteers get a notice by
+  e-mail. They do not have to do anything, and they can leave their recordings out of that series. Recordings are also
+  not used when their volunteer got no notice in time, or did not answer in an earlier model test and since then has
+  not said that they can be used again.
 - **When a model is published.** The model and audio made with it are published together, and nothing made with
   it before. Before any volunteer listens, the model must pass two automatic tests: the comparison of voices above,
   and a test of whether it imitates the volunteers clearly better than people it never heard. After step 2, two

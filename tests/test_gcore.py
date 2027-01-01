@@ -287,10 +287,10 @@ class TrainCommandTest(unittest.TestCase):
         self.assertEqual(self.start("--no-release", licence=None, controls=missing), "went on")
         self.assertEqual(self.start(licence=None), "went on")
 
-    def test_no_machine_without_a_closed_series_that_includes_enough_people(self):
+    def test_no_machine_without_an_announced_series_with_enough_people(self):
         for options in ((), ("--no-release",)):
-            self.assertIn("No machine was created: no training is allowed for the series s1: not closed",
-                          self.start(*options, licence=None, series="not closed"))
+            self.assertIn("No machine was created: no training is allowed for the series s1: too early",
+                          self.start(*options, licence=None, series="too early"))
             self.asked.assert_called_once_with("quenya-recordings", "s1", None, bool(options))
         self.assertEqual(self.start("--without-test", "t1", licence=None), "went on")
         self.asked.assert_called_once_with("quenya-recordings", "s1", "t1", False)
