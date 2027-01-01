@@ -37,7 +37,8 @@ Every run, before it downloads anything:
   deleted the account itself, the file stays and a line that starts with !!! says what that means: a model that is
   not published yet never will be, because nobody is left to say yes to it;
 - with --runs too, deletes the released model file whose model test (step 2, quenya_tts.model_tests) ended without a
-  yes from everyone, or to which somebody took their yes back. It is found by its SHA-256, whatever its folder says.
+  yes from everyone. While that test is open, the file stays, also after a no or a yes taken back: it can still be
+  changed. It is found by its SHA-256, whatever its folder says.
   A published model is never deleted in silence: a line that starts with !!! says by when it must be taken down, and
   its file goes once that is noted (model_tests close).
 And after the download, it deletes the local copies this run does not use: recordings of volunteers who are left
