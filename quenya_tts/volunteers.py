@@ -1342,6 +1342,10 @@ def main():
             # without the mark of the gate nothing can be trained on this download
             parser.exit(1, f"No training is allowed on this download: {problem}. Delete the recordings in {args.output} "
                            "if you do not need them.\n")
+        try:
+            series.check_not_over()  # another series can have been announced while this one was fetched
+        except Refused as refused:
+            parser.exit(1, f"No training is allowed on this download: {refused}. Delete the recordings in {args.output}.\n")
         gate = write_gate(args.output, now, total, downloaded, series)
     for command in prepare_commands(downloaded, args.script, gate):
         print(command)

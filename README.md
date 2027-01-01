@@ -80,14 +80,26 @@ python -m quenya_tts.read "Namárië" --model Models/ToucanTTS_Quenya/best.pt -o
 
 **No training starts before the volunteers got a notice.** They are promised an e-mail about 14 days before the first training of each new series. They do not have to do anything, and they can leave their recordings out. The notice is information, not a consent: training rests on step 1. This is built, here and on the site, and not released yet: no notice leaves before the site that runs has it too. The tools enforce it: the download, `gcore train` and `quenya_tts.train` refuse the volunteers' recordings without a series that was announced and whose first day has come, also for a test with `--no-release`. We train on no volunteer's recordings and publish no model before the notice, the two automatic checks and step 2 work as described here.
 
-A series is one training and, if its model is not published, the trainings that repeat it with fewer people. Give each series a new name:
+A series is one training and, if its model is not published, the trainings that repeat it with fewer people. **There is only one series at a time: the one announced last.** Give each series a new name:
 
 ```
 python -m quenya_tts.model_tests announce --series 2027-a     # the site e-mails the notice
 python -m quenya_tts.model_tests announced --series 2027-a    # how many got it, left or are paused: numbers, never who
 ```
 
-The first training can start `training_notice_days` (14) after the announcement; the site sets that number. A notice does not hold for ever: the tools refuse a first training more than 60 days after that day, and a repeated one more than 60 days after the last model test of the series was closed. Then announce a new series. `announced` says until when. After the site's storage was restored from its copy, a series without a published model needs a new announcement too, under a new name: a choice to leave it may be lost. The notice goes to everyone with accepted recordings who can sign in and whose recordings are not paused. Not used in the series is:
+The first training can start `training_notice_days` (14) after the announcement; the site sets that number. A notice does not hold for ever: the tools refuse a first training more than 60 days after that day, and a repeated one more than 60 days after the last model test of the series was closed. Then announce a new series. `announced` says until when.
+
+Once a model of the series was published, the series is over and you can announce the next one. Otherwise `announce` refuses:
+
+- while a model test is open. People are asked about one thing at a time, and whoever stays silent is known before the next notice leaves. If the outcome is a no, the site ends the test, at most 60 days after its opening. If everyone said yes, the site does not end it: publish the model and note that (`published`), or close the test, and then this model can never be published. While answers are missing, the test waits for them. Something stored about a test that cannot be read counts as open too: bring it back, or end the test (`close --early`);
+- while the last series has no published model, because its training could still be repeated. If you do not want to repeat it, `announce --series 2027-b --replace` ends it. Then nothing is fetched for a training of it any more, and a model that it trained and that had no test yet can never be published. First stop a training of it that runs, and delete a download for it: that one could still be trained on for a day. Whoever had left it gets the new notice and must leave the new series too;
+- when the record of a series in the storage is damaged: it could be the last one. The trainings are refused then too. Look at that record, and if it is really damaged, delete it and announce a new series.
+
+Announcing a series writes the end of the one before into its record (`ended_at`). So that one never comes back, also when the record of the newer one is lost.
+
+After the site's storage was restored from its copy, a series without a published model is gone and needs a new announcement, under a new name: a choice to leave it may be lost.
+
+The notice goes to everyone with accepted recordings who can sign in and whose recordings are not paused. Not used in the series is:
 
 - whoever left their recordings out. They can do that from the notice on and at any time afterwards, and undo it until the first day of the series. It counts for this series only, for every training prepared after it. Every download reads this again, before and after it fetches the recordings. A model that is trained already is then handled by the model test;
 - whoever got the notice less than 7 days before the first day, or not at all;
@@ -146,7 +158,7 @@ On the GPU machine:
 python -m quenya_tts.gcore train --series 2027-a --without-test 2027-a-1a2b3c4d --ssh-key-name my-mac -o ~/quenya-runs
 ```
 
-It takes the same recordings as the model of that test, without everyone who said no, took a yes back, is gone, left the series, or let their own time run out without an answer. No new people and no new recordings come in. It starts only once the test is closed, and it is refused when fewer than 5 volunteers are left, or one has more than half of the speech. The site closes a test at its daily step, once the outcome is no and nobody in it has time left. A deleted account or an ended invitation closes it sooner; whoever still had time then did not fail to answer: they stay in. The new model gets a test of its own, and everyone in it is asked again. Once a model of the series was published, the next training is a new series, with a new notice.
+It takes the same recordings as the model of that test, without everyone who said no, took a yes back, is gone, left the series, or let their own time run out without an answer. No new people and no new recordings come in. It starts only once the test is closed, and it is refused when fewer than 5 volunteers are left, or one has more than half of the speech. The site closes a test at its daily step, once the outcome is no and nobody in it has time left. A deleted account or an ended invitation closes it sooner; whoever still had time then did not fail to answer: they stay in. The new model gets a test of its own, and everyone in it is asked again. Once a model of the series was published, or a newer series was announced, it cannot be repeated.
 
 Each repeat costs up to about €17 for the machine and about 32 days. Silent people are only found in the model test, so expect repeats. For 10 volunteers, our estimate is that the first test ends with everyone's yes in about 35% of cases if each says yes with a chance of 90%, and in about 11% at 80%. On average that makes about 1.8 and 2.2 tests, counting only the cases that end in a publication, and only if people say yes more often after the first test: 97% and 95%. If 80% say yes in every test, about half of the projects with 10 volunteers never publish, and the others need about 2.5 tests. All these chances are assumed, not measured.
 
