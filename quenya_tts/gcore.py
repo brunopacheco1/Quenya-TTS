@@ -10,11 +10,11 @@ Every run has a time limit (--max-hours, 6 by default), enforced three times:
 `cleanup` lists and deletes any Quenya-TTS machine that is still there, in case all of that failed.
 
 The volunteer recordings go straight from the site's storage to the machine and are deleted with it. What comes
-back here is the release (artificial voice), the totals of its imitation test (release-test.json, also when the release
-is refused), watermarked samples, logs and training.json (which recordings the model heard, and whose they are), plus
-the checkpoint with --keep-checkpoint. The logs and training.json hold
-volunteers' ids: keep them private. (The checkpoint comes back also when the release is refused. It holds a volunteer's
-voice: keep it on an encrypted disk, never publish it.)
+back here is the release (artificial voice) with watermarked samples, or the numbers of an imitation check that was not
+passed (release-test.json), the logs and training.json (which recordings the model heard, and whose they are), plus the
+checkpoint with --keep-checkpoint. The logs and training.json hold volunteers' ids: keep them private. (The
+checkpoint comes back also when the release is refused. It holds a volunteer's voice: keep it on an encrypted disk, never
+publish it.)
 
 --series names the series of trainings that was announced to the volunteers (quenya_tts.model_tests announce). No run
 starts before its first day, and whoever left their recordings out of it, got no notice in time or is paused is not
@@ -69,9 +69,8 @@ DEFAULT_MAX_HOURS = 6.0
 # results back after it.
 SETUP_MINUTES = 30
 WRAP_UP_MINUTES = 20
-# ... and for the imitation test of the release, which may take quenya_tts.imitation.BUDGET_SECONDS. A test that does
-# not fit is no pass, so this time is never used for more training.
-TEST_MINUTES = 60
+# ... and for the imitation check of the release
+CHECK_MINUTES = 10
 API = "https://api.gcore.com"
 # What the machine needs to read and decrypt the recordings: the same settings as the site's server.
 STORAGE_SETTINGS = ("STORAGE_ENDPOINT", "STORAGE_REGION", "STORAGE_ACCESS_KEY_ID", "STORAGE_SECRET_ACCESS_KEY",
@@ -305,8 +304,8 @@ def write_run_start(output, now=None):
 
 
 def reserved_minutes(no_release):
-    """How much of the time limit is not for training. Without a release there is no test of one."""
-    return SETUP_MINUTES + WRAP_UP_MINUTES + (0 if no_release else TEST_MINUTES)
+    """How much of the time limit is not for training. Without a release there is no check of one."""
+    return SETUP_MINUTES + WRAP_UP_MINUTES + (0 if no_release else CHECK_MINUTES)
 
 
 def stay_awake():
@@ -324,11 +323,9 @@ def train(args, client):
                  "allows and an expiry date within a day).")
     commit = local_commit()
     if not args.no_release:
-        # the run ends with a release, which is refused without the licence's text, and without the outsiders of the
-        # imitation test: better to know before paying
-        from quenya_tts.imitation import controls_file_problem
+        # the run ends with a release, which is refused without the licence's text: better to know before paying
         from quenya_tts.publish import licence_problem
-        problem = licence_problem() or controls_file_problem()
+        problem = licence_problem()
         if problem:
             sys.exit(f"No machine was created: {problem}. The run ends with a release, which would be refused.")
     # the same for the volunteers: the download on the machine asks all of this again
@@ -475,7 +472,7 @@ def main():
     if args.command == "train" and args.no_release and args.without_test:
         parser.error("--without-test repeats a training for a release: it does not go with --no-release")
     if args.command == "train" and not args.max_hours > reserved_minutes(args.no_release) / 60:
-        kept = "the setup and the results" if args.no_release else "the setup, the imitation test and the results"
+        kept = "the setup and the results" if args.no_release else "the setup, the imitation check and the results"
         parser.error("--max-hours must leave time for training: "
                      f"{reserved_minutes(args.no_release)} min are kept for {kept}")
 

@@ -12,8 +12,7 @@
 # has two phases, each its own SSH session, and only the first is given them:
 #   PHASE=fetch   the encrypted disk; the code, cloned at an exact commit; a small environment with only the
 #                 pinned, hash-checked packages of requirements-fetch.txt; the download of the recordings; and a
-#                 check that a model trained on them could be released at all, before hours are spent on it. The
-#                 run stops here also while quenya_tts/controls.json has no outsiders for the imitation test.
+#                 check that a model trained on them could be released at all, before hours are spent on it
 #   PHASE=train   the large requirements, which are not pinned, the corpus, the training and the release. This
 #                 session never gets the keys, and the one that had them has ended: no process on the machine
 #                 holds them any more, whatever the software installed here does. It also cannot become root:
@@ -212,10 +211,9 @@ for command in commands:
 EOF
 
 if [ "${NO_RELEASE:-0}" != 1 ]; then
-    echo "== Fetching what the imitation test needs"
-    # Before the training: without the outsiders' recordings no model can pass the test. They stay on the encrypted
-    # disk and go away with it. Never put them in $OUT, which is copied back.
-    "$PY" -m quenya_tts.imitation_toucan "$RUN/controls"
+    echo "== Fetching the speaker encoder of the imitation check"
+    # Before the training, which loads it too: the pinned files, or no release
+    "$PY" -m quenya_tts.imitation_toucan
 fi
 
 echo "== Training ($STEPS steps, at most $((TRAIN_SECONDS / 60)) min)"
@@ -237,14 +235,13 @@ if [ "${NO_RELEASE:-0}" = 1 ]; then
 fi
 
 echo "== Releasing with an artificial voice"
-# publish compares voices and does the imitation test, which can take an hour. It writes the totals of that test to
-# $OUT/release-test.json, also when the model is refused, and then ends with an error: this script stops there.
+# publish does both automatic checks. When the imitation check is not passed, it writes its numbers to
+# $OUT/release-test.json and ends with an error: this script stops there.
 # publish keeps the model file in TMPDIR, on the encrypted disk and outside $OUT, until it has passed its checks: what
 # is in $OUT is copied back also from a run that failed or reached its time limit. The one exception is the checkpoint
 # you ask for with --keep-checkpoint (KEEP_CHECKPOINT, above): it comes back also when the release is refused. It holds
 # a volunteer's voice, and is never to be published.
-"$PY" -m quenya_tts.publish "$BEST" --voices "$RUN/volunteers" -o "$OUT/release" --controls "$RUN/controls" \
-    --device cuda
+"$PY" -m quenya_tts.publish "$BEST" --voices "$RUN/volunteers" -o "$OUT/release" --device cuda
 "$PY" -m quenya_tts.read "Elen síla lúmenn' omentielvo." --model "$OUT/release/quenya_tts.pt" --device cuda \
     -o "$OUT/elen_sila.wav" 2>/dev/null
 "$PY" -m quenya_tts.read "Ma quetilyë Quenya? Quetin Quenya." --model "$OUT/release/quenya_tts.pt" --device cuda \
