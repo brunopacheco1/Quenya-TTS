@@ -80,14 +80,26 @@ python -m quenya_tts.read "Namárië" --model Models/ToucanTTS_Quenya/best.pt -o
 
 **No training starts before the volunteers got a notice.** They are promised an e-mail about 14 days before the first training of each new series. They do not have to do anything, and they can leave their recordings out. The notice is information, not a consent: training rests on step 1. This is built, here and on the site, and not released yet: no notice leaves before the site that runs has it too. The tools enforce it: the download, `gcore train` and `quenya_tts.train` refuse the volunteers' recordings without a series that was announced and whose first day has come, also for a test with `--no-release`. We train on no volunteer's recordings and publish no model before the notice, the two automatic checks and step 2 work as described here.
 
-A series is one training and, if its model is not published, the trainings that repeat it with fewer people. Give each series a new name:
+A series is one training and, if its model is not published, the trainings that repeat it with fewer people. **There is only one series at a time: the one announced last.** Give each series a new name:
 
 ```
 python -m quenya_tts.model_tests announce --series 2027-a     # the site e-mails the notice
 python -m quenya_tts.model_tests announced --series 2027-a    # how many got it, left or are paused: numbers, never who
 ```
 
-The first training can start `training_notice_days` (14) after the announcement; the site sets that number. A notice does not hold for ever: the tools refuse a first training more than 60 days after that day, and a repeated one more than 60 days after the last model test of the series was closed. Then announce a new series. `announced` says until when. The notice goes to everyone with accepted recordings who can sign in and whose recordings are not paused. Not used in the series is:
+The first training can start `training_notice_days` (14) after the announcement; the site sets that number. A notice does not hold for ever: the tools refuse a first training more than 60 days after that day, and a repeated one more than 60 days after the last model test of the series was closed. Then announce a new series. `announced` says until when.
+
+Once a model of the series was published, the series is over and you can announce the next one. Otherwise `announce` refuses:
+
+- while a model test is open. People are asked about one thing at a time, and whoever stays silent is known before the next notice leaves. If the outcome is a no, the site ends the test, at most 60 days after its opening. If everyone said yes, the site does not end it: publish the model and note that (`published`), or close the test, and then this model can never be published. While answers are missing, the test waits for them. Something stored about a test that cannot be read counts as open too: bring it back, or end the test (`close --early`);
+- while the last series has no published model, because its training could still be repeated. If you do not want to repeat it, `announce --series 2027-b --replace` ends it. Then nothing is fetched for a training of it any more, and a model that it trained and that had no test yet can never be published. First stop a training of it that runs, and delete a download for it: that one could still be trained on for a day. Whoever had left it gets the new notice and must leave the new series too;
+- when the record of a series in the storage is damaged: it could be the last one. The trainings are refused then too. Look at that record, and if it is really damaged, delete it and announce a new series.
+
+Announcing a series writes the end of the one before into its record (`ended_at`). So that one never comes back, also when the record of the newer one is lost.
+
+After the site's storage was restored from its copy, a series without a published model is gone and needs a new announcement, under a new name: a choice to leave it may be lost.
+
+The notice goes to everyone with accepted recordings who can sign in and whose recordings are not paused. Not used in the series is:
 
 - whoever left their recordings out. They can do that from the notice on and at any time afterwards, and undo it until the first day of the series. It counts for this series only, for every training prepared after it. Every download reads this again, before and after it fetches the recordings. A model that is trained already is then handled by the model test;
 - whoever got the notice less than 7 days before the first day, or not at all;
@@ -146,7 +158,7 @@ On the GPU machine:
 python -m quenya_tts.gcore train --series 2027-a --without-test 2027-a-1a2b3c4d --ssh-key-name my-mac -o ~/quenya-runs
 ```
 
-It takes the same recordings as the model of that test, without everyone who said no, took a yes back, is gone, left the series, or let their own time run out without an answer. No new people and no new recordings come in. It starts only once the test is closed (the site does that at its daily step, once a no is 24 hours old, so that the person can still change it, or once somebody's time is over), and it is refused when fewer than 5 volunteers are left, or one has more than half of the speech. Whoever still had time when the test was closed did not fail to answer: they stay in. The new model gets a test of its own, and everyone in it is asked again. Once a model of the series was published, the next training is a new series, with a new notice.
+It takes the same recordings as the model of that test, without everyone who said no, took a yes back, is gone, left the series, or let their own time run out without an answer. No new people and no new recordings come in. It starts only once the test is closed, and it is refused when fewer than 5 volunteers are left, or one has more than half of the speech. The site closes a test at its daily step, once the outcome is no and nobody in it has time left. A deleted account or an ended invitation closes it sooner; whoever still had time then did not fail to answer: they stay in. The new model gets a test of its own, and everyone in it is asked again. Once a model of the series was published, or a newer series was announced, it cannot be repeated.
 
 Each repeat costs up to about €17 for the machine and about 32 days. Silent people are only found in the model test, so expect repeats. For 10 volunteers, our estimate is that the first test ends with everyone's yes in about 35% of cases if each says yes with a chance of 90%, and in about 11% at 80%. On average that makes about 1.8 and 2.2 tests, counting only the cases that end in a publication, and only if people say yes more often after the first test: 97% and 95%. If 80% say yes in every test, about half of the projects with 10 volunteers never publish, and the others need about 2.5 tests. All these chances are assumed, not measured.
 
@@ -155,7 +167,7 @@ Training on volunteer recordings works only after a gated download. `python -m q
 - leaves out volunteers whose account was deleted, volunteers whose consent is older than the version the site requires now, and volunteers who did not tick the consent to training and testing (`train_and_test`). Consents under other names, from earlier terms, do not count. It also leaves out people whose invitation to the site was ended while their data was kept;
 - with `--for-training --series <name>`, also leaves out recordings accepted fewer than `recording_wait_days` (30) days ago, and everyone who left that series, got no notice in time or is paused. It refuses before the first day of the series, and when the notice is too old. `--without-test <test>` repeats an earlier training of the series, as above. How many people are left out for each of these reasons is printed, never who;
 - with `--for-training`, checks the size of the group right after the download, and then writes `training-allowed.json`, with the series, the list of the recordings it may train on and the full ids of their volunteers (private). Without that file nothing can be trained on the download. A single volunteer is let through, for a test with `--no-release`;
-- with `--runs <folder>`, cleans what earlier Gcore runs brought back: kept checkpoints that may hold the voice of someone whose account was deleted since, kept checkpoints older than `--checkpoint-days` (90) in any case, and the released model file of runs that learned from someone who has since withdrawn their consent, or who has since taken back a consent to the publication of models under the terms of 2026-12-19 and before. It also deletes the released model file whose model test ended without a yes from everyone, or to which somebody took their yes back;
+- with `--runs <folder>`, cleans what earlier Gcore runs brought back: kept checkpoints that may hold the voice of someone whose account was deleted since, kept checkpoints older than `--checkpoint-days` (90) in any case, and the released model file of runs that learned from someone who has since withdrawn their consent, or who has since taken back a consent to the publication of models under the terms of 2026-12-19 and before. It also deletes the released model file whose model test ended without a yes from everyone. While the test is open it stays, also after a no or a yes taken back, because that person can still change it;
 - writes `rules.json`, the site's rules in force, and `volunteers.tsv`, one row per recording, with the name to credit the volunteer by. Neither says anything about publishing a model;
 - deletes the prepared `Volunteers` corpus and its cache every time, so that a training never uses what an earlier download left behind;
 - deletes the local copies it does not use any more (volunteers who are left out now, recordings in their waiting time), so that the folder holds exactly what may be trained on;
@@ -238,15 +250,15 @@ python -m quenya_tts.model_tests list
 python -m quenya_tts.model_tests status --test 2027-a-1a2b3c4d
 python -m quenya_tts.model_tests may-publish --release ~/quenya-runs/<run>/release
 python -m quenya_tts.model_tests published --test 2027-a-1a2b3c4d
-python -m quenya_tts.model_tests close --test 2027-a-1a2b3c4d
+python -m quenya_tts.model_tests close --test 2027-a-1a2b3c4d       # --early: see below
 ```
 
 - `open` refuses a release that did not pass both automatic checks as the file is now, and one whose private `training.json` is not in the folder above it. That file says whom to ask. It also refuses when somebody in the model can no longer sign in, or when somebody's recordings could not be used for the series at the time they were fetched. Whoever left the series after that is asked about the model like everyone else. It names the test after the series and the start of the model file's SHA-256. The site then e-mails everyone at its next daily step, once the test voice is ready. Each person has 30 days from that e-mail.
 - `list` names the tests that are open now, with their dates and numbers. It changes nothing.
-- `status` says how many were asked, heard the model, and said yes or no, and the verdict: `yes`, `no` or `open`. It is `yes` only when everybody said yes to this file, can still sign in, and has no days left. One no, one yes taken back, one account gone or one person silent to the end makes it `no`.
+- `status` says how many were asked, heard the model, and said yes or no, and the verdict: `yes`, `no` or `open`. It is `yes` only when everybody said yes to this file, can still sign in, and has no days left. One no, one yes taken back, one account gone or one person silent to the end makes it `no`. A no does not end the test: everyone can go on listening and answering until their own days are over, and whoever said no or took back a yes can change it to yes until then.
 - `may-publish` is the question to ask right before a publication. It reads everything again, from the storage and from the disk, and ends with an error unless all of it holds. It also refuses a `voice.json` that is not the one the test was opened with, and a yes from someone who never heard the model as far as the storage shows.
 - `published` notes a publication, right after it, so that the site tells people. It is refused without a `yes`.
-- `close` ends a test for good: its model is never published. After a no it waits, like the site, until that no is 24 hours old. After a publication it notes that the model was taken down.
+- `close` ends a test for good: its model is never published. It refuses while anybody in an open test still has time (never later than 60 days after the opening), and says how many they are and until when. `--early` closes it all the same: only for a model that must go for another reason, such as a breach or the end of the project. After a publication `close` notes that the model was taken down, without waiting.
 
 The verdict is never stored. The site works it out too, and both test suites run the same cases ([tests/model-test-cases.json](tests/model-test-cases.json), the same file as in the site's repository: change both together).
 

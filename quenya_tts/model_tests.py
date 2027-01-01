@@ -17,7 +17,12 @@ START_WITHIN_DAYS after that day. A series is one training and, if its model is 
 it with fewer people:
 
     python -m quenya_tts.model_tests announce --series 2027-a     # the first training can start training_notice_days later
+    python -m quenya_tts.model_tests announce --series 2027-b --replace     # ends the one before, without a published model
     python -m quenya_tts.model_tests announced --series 2027-a    # how many got the notice, left, or are paused
+
+There is only one series at a time: the one announced last (why_over). Every other one is over, here and on the site
+(src/trainings.js), and its record says so (ended_at): it does not come back when that of the newer one is lost. So "announce" refuses while a model test is open, and while no model of the last series was published,
+unless --replace says that this series ends now.
 
 The model test (step 2 of the consent), before a model is published. Everyone whose recordings trained it hears it on
 the site and says yes or no to that exact file. All must say yes, or it is not published:
@@ -29,20 +34,25 @@ the site and says yes or no to that exact file. All must say yes, or it is not p
     python -m quenya_tts.model_tests published --test 2027-a-1a2b3c4d     # right after you published it
     python -m quenya_tts.model_tests close --test 2027-a-1a2b3c4d         # to end a test, or after a take-down
 
+A no, a yes taken back or someone's silence does not end a test early: everyone can listen, answer and change their answer
+until their own time is over. The site ends it at its daily step once nobody has time left, and "close" waits for that too,
+unless the model must go for another reason (--early). Only a deleted account or an ended invitation ends it at once.
+
 "open" needs a release that passed both automatic checks, and the private training.json of its run one folder above it,
 which says whose recordings trained it. It gives the test its name: the series and the start of the file's SHA-256.
 "may-publish" reads everything afresh, from the storage and from the disk: run it right before a publication, never
 from memory. What it cannot see is in README.md, under "What is published, and when".
 
 If a model is not published, the training can be repeated without those who said no, took a yes back, are gone, or let
-their own time run out without an answer. Whoever still had time when the test was closed (somebody else had said no,
-say) did not fail to answer: they stay in. No new notice is needed, nobody and nothing new comes in
+their own time run out without an answer. Whoever still had time when the test was closed (somebody else had deleted their
+account, say) did not fail to answer: they stay in. No new notice is needed, nobody and nothing new comes in
 (quenya_tts.volunteers download --series 2027-a --without-test <test>), and everybody who is in is asked again about the
 new model.
 
 What is stored, encrypted like everything of the site, with one writer for each object:
 
-    trainings/<series>.json                              here: {series, opened_at, starts_at}
+    trainings/<series>.json                              here: {series, opened_at, starts_at}, and ended_at once another
+                                                         series was announced
     volunteers/<v>/trainings/<series>/<stamp>.json       the site: {choice: "out" | "in", at, wording}
     volunteers/<v>/trainings/<series>/mails.json         the site: {notified_at}
     model-tests/<test>.json                              here: {test, series, model_sha256, opened_at, volunteers: how
@@ -76,8 +86,8 @@ NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,79}")
 SHA256 = re.compile(r"[0-9a-f]{64}")
 HASH_IN_NAME = 8  # characters of the model file's SHA-256 in the name of its test
 SERIES_LENGTH = 80 - 1 - HASH_IN_NAME  # so that <series>-<hash> is a name too
-# How old a no must be before a test is closed for it: until then the person can still change it, as the site's texts say
-HOURS_TO_CHANGE_A_NO = 24
+# How long people have to answer, when the site has not written it (model_test_days in its site.json)
+TEST_DAYS = 30
 # What the site's texts promise: about how long before the first training of a series the notice leaves, and how long
 # before it somebody must have got it to be used (training_notice_days and training_notice_minimum_days in its site.json)
 NOTICE_DAYS = 14
@@ -208,9 +218,10 @@ def is_stopped(test, closed, people):
 
 def verdict(test, closed, people, now):
     """
-    The outcome of a test: "yes" (its model may be published), "no" (it never will be) or "open". The same as verdict
-    in the site's src/model-tests.js. test: the record of the test; closed: that of its end, or None; people: whoever
-    has an invited.json, as [{consent, erasure, ended, invited, mails, answers}], each as stored or None.
+    The outcome of a test: "yes" (its model may be published), "no" (it may not) or "open". While the test is not over,
+    a "no" can still change (ModelTest.stopped). The same as verdict in the site's src/model-tests.js. test: the record
+    of the test; closed: that of its end, or None; people: whoever has an invited.json, as [{consent, erasure, ended,
+    invited, mails, answers}], each as stored or None.
     """
     if is_stopped(test, closed, people):
         return "no"
@@ -271,8 +282,8 @@ class ModelTest:
 
     def stopped(self):
         """
-        Whether it is over for good. A "no" by itself is not: until the site closes the test, at its next daily step,
-        a person can still change their mind, and the site can still give days back that were lost on its side.
+        Whether it is over for good. A "no" by itself is not: until the test is closed, whoever said it can still change
+        it in their own time, and the site can still give days back that were lost on its side.
         """
         return is_stopped(self.test, self.closed, self.people)
 
@@ -284,19 +295,19 @@ class ModelTest:
         said = [(self.closed or {}).get("at"), *((person["mails"] or {}).get("closed_at") for person in self.people)]
         return min([now, *map(volunteers.read_time, said)])  # what cannot be read is later than everything
 
-    def too_new(self, now):
+    def time_left(self, now, days):
         """
-        Until when the person who said no can still change it, or None when nothing keeps this test from being closed:
-        nobody said no, one no is old enough, or the test is over for another reason. The site's daily step waits in the
-        same way (mayChange in its src/model-tests.js).
+        Until when those who still have time have it, whatever they answered: their own time, or `days` from the opening of
+        the test for whoever has none that can be read (they were never asked, say). Nobody has more than twice as many
+        days from the opening. So neither an address that fails nor a time that cannot be read keeps a test open for ever.
+        The site's daily step waits in the same way (LONGEST_MS in its src/model-tests.js).
         """
-        answers = {person["volunteer"]: said(person, self.test) for person in self.people}
-        if self.stopped() or any(answers[person["volunteer"]] is None and time_over(person, now) for person in self.people):
-            return None
-        since = [taken_back_at(person["answers"]) for person in self.people if answers[person["volunteer"]] == "no"]
-        ends = [at + datetime.timedelta(hours=HOURS_TO_CHANGE_A_NO) for at in since
-                if at is not None and volunteers.said(at, now)]
-        return min(ends) if ends and min(ends) > now else None
+        opened = time_of(self.test.get("opened_at"))
+        if opened is None:
+            return [end for end in map(closes_at, self.people) if end is not None and end > now]
+        latest, longest = (opened + datetime.timedelta(days=times * days) for times in (1, 2))
+        ends = [min(closes_at(person) or latest, longest) for person in self.people]
+        return [end for end in ends if end > now]
 
     def problem(self):
         """Why no yes can count under this record, or None: as isUsable in the site's src/model-tests.js."""
@@ -304,11 +315,6 @@ class ModelTest:
         whole = (test.get("test") == self.name and is_sha256(test.get("model_sha256")) and time_of(test.get("opened_at"))
                  and is_count(test.get("volunteers")) and isinstance(results, dict) and results and says_passed(results))
         return None if whole else f"the record of the model test {self.name} is not complete"
-
-    def taken_back(self):
-        """The answers of those whose newest one is no yes (any more)."""
-        newest = [newest_answer(person["answers"], "yes") for person in self.people]
-        return [record for record in newest if record is not None and record.get("answer") != "yes"]
 
 
 def says_passed(results):
@@ -383,8 +389,34 @@ def read_series(bucket, series):
                       f"announce --series {series})")
     opened, starts = time_of(record.get("opened_at")), time_of(record.get("starts_at"))
     if record.get("series") != series or opened is None or starts is None or not opened < starts:
-        raise Refused(f"the record of the series {series} is not complete: announce a new series")
+        raise Refused(f"the record of the series {series} is not complete")
     return record
+
+
+def newest_series(bucket):
+    """
+    The record of the series that was announced last, or None. There is only one series at a time, so every other one is
+    over. Raises Refused when the record of any series is unclear: it could be the last one.
+    """
+    records = []
+    for key, _ in bucket.keys("trainings/"):
+        try:
+            records.append(read_series(bucket, key[len("trainings/"):-len(".json")]))
+        except Refused as refused:
+            raise Refused(f"{key} in the storage cannot be used ({refused}), so it is unknown which series is the last one. "
+                          "Look at it and delete it, and then announce a new series") from None
+    return max(records, key=lambda record: (time_of(record["opened_at"]), record["series"]), default=None)
+
+
+def why_over(bucket, record):
+    """Why no training of the series of this record starts any more, because of another series, or None."""
+    last = newest_series(bucket)["series"]
+    if last != record["series"]:
+        return f"the series {last} was announced after it, and there is only one at a time"
+    if "ended_at" in record:
+        return (f"another one was announced on {record['ended_at']}, and there is only one at a time. The record of that one is "
+                "gone: announce a new series")
+    return None
 
 
 def start_by(record, closed=()):
@@ -430,7 +462,8 @@ def is_paused(bucket, volunteer, erasure, now):
     site, or by choosing to keep the recordings for later models after a no or a yes taken back. Both are stored as an
     answer with "keep": true. What they say about a model itself ends no pause, a yes included. The same rule as pauseOf
     in the site's src/answers.js (both run tests/pause-cases.json), and stricter where a record is missing or unclear: a
-    test that nothing says the end of counts as closed now, because the site notes that only at its daily step; someone
+    test that nothing says the end of counts as closed now, because the site notes the end only once nobody in it has time
+    left (until then it sends such a person no notice of a new series either, isSilentSoFar in its src/trainings.js); someone
     whose record does not say until when they had time counts as having had all of it; and an answer without a readable
     time counts as none. erasure: as in has_left.
     """
@@ -446,7 +479,7 @@ def is_paused(bucket, volunteer, erasure, now):
         if read(bucket, f"{place}{name}/invited.json") is not None:
             ends.append((read(bucket, f"model-tests/{name}-closed.json") or {}).get("at"))
         elif volunteers.read_time(ends[0]) > now:
-            continue  # the site's restore leaves out the invitation: since then they could not answer any more
+            continue  # a restore on the site takes the invitation away: since then they could not answer any more
         end = min(now, *map(volunteers.read_time, ends))
         if not answers and is_after(erasure, mails.get("opened_at")) and ran_out({"mails": mails}, end):
             silent.append(end)
@@ -480,6 +513,7 @@ class Series:
     out, and whose recordings are not paused. When the series had a model test before, whoever said no in it, took a yes
     back, is gone, or let their own time run out is left out too. Raises Refused when no training may start:
     - the first day of the series has not come yet, or it was never announced;
+    - another series was announced after it: there is only one at a time;
     - its notice is too old (START_WITHIN_DAYS);
     - a model of the series was published: what comes after it is a new series, with a new notice;
     - a model test of the series is not over yet;
@@ -490,6 +524,7 @@ class Series:
     def __init__(self, bucket, name, now, without_test=None, repeats=True):
         """repeats: False to look at a series without training on it (open_test), which needs no without_test."""
         self.bucket, self.record, self.name, self.now = bucket, read_series(bucket, name), name, now
+        self.check_not_over()
         if not time_of(self.record["starts_at"]) <= now:
             raise Refused(f"the first training of the series {name} can start on {self.record['starts_at']}, as the notice "
                           "to the volunteers says")
@@ -502,7 +537,7 @@ class Series:
             if not test.stopped():
                 raise Refused(f"everyone said yes to the model of the test {test.name}" if test.verdict(now) == "yes" else
                               f"the model test {test.name} of this series is not over yet. The site ends it at its daily "
-                              f"step, once a no is {HOURS_TO_CHANGE_A_NO} hours old or somebody's time is over")
+                              "step, once nobody in it has time left")
         # when each was closed: whoever still had time then did not fail to answer
         self.closed_at = {test.name: test.closed_at(now) for test in self.tests.values()}
         if without_test is not None and without_test not in self.tests:
@@ -515,9 +550,15 @@ class Series:
             latest = start_by(self.record, self.closed_at.values())
             if now > latest:
                 raise Refused(f"the notice about the series {name} is too old: a training of it could start until "
-                              f"{stamp(latest)}. Announce a new series")
+                              f"{stamp(latest)}. Announce a new series, with --replace")
         # {volunteer id: the ids of their recordings}, when a training is repeated
         self.repeated = None if without_test is None else self._recordings(self.tests[without_test])
+
+    def check_not_over(self):
+        """Raises Refused when another series was announced, also since this one was looked at."""
+        reason = why_over(self.bucket, read_series(self.bucket, self.name))
+        if reason:
+            raise Refused(f"the series {self.name} is over: {reason}")
 
     @staticmethod
     def _recordings(test):
@@ -527,7 +568,7 @@ class Series:
             if not isinstance(names, list) or not names or not all(
                     isinstance(name, str) and volunteers.PLAIN_NAME.fullmatch(name) for name in names):
                 raise Refused(f"the invitations to the model test {test.name} do not say which recordings trained its "
-                              "model, so that training cannot be repeated: announce a new series")
+                              "model, so that training cannot be repeated: announce a new series, with --replace")
             found[person["volunteer"]] = set(names)
         return found
 
@@ -554,8 +595,11 @@ class Series:
         return self.repeated is None or recording in self.repeated.get(volunteer, ())
 
 
-def announce(bucket, series, now):
-    """Announces a new series: the site sends the notice. Returns its record."""
+def announce(bucket, series, now, replace=False):
+    """
+    Announces a new series: the site sends the notice. Returns its record. There is only one series at a time, so this is
+    refused while a model test is open, and while the series before has no published model. replace: that one ends now.
+    """
     if not NAME.fullmatch(series) or len(series) > SERIES_LENGTH:
         raise Refused(f"{series!r} cannot be the name of a series: use letters, digits, dots, hyphens and underscores, "
                       f"starting with a letter or a digit, and at most {SERIES_LENGTH} characters")
@@ -563,13 +607,52 @@ def announce(bucket, series, now):
         raise Refused(f"a series {series!r} was announced already. Every new series needs a new name")
     if any(f"/trainings/{series}/" in key for key, _ in bucket.keys("volunteers/")):
         raise Refused(f"volunteers have records of a series {series!r} already, but it has none itself. Use another name")
+    check_no_open_test(bucket, now)
+    last = newest_series(bucket)
+    if last is not None and not time_of(last["opened_at"]) < now:
+        raise Refused(f"the series {last['series']} was announced on {last['opened_at']}, which is not in the past for this "
+                      "computer: look at its clock")
+    if last is not None and not replace and "ended_at" not in last and not any(
+            read(bucket, f"model-tests/{name}-published.json") is not None
+            for name in tests_with(bucket, "series", last["series"])):
+        raise Refused(f"the series {last['series']}, announced on {last['opened_at']}, is not over: no model of it was "
+                      "published, and there is only one series at a time. With --replace it ends now. Then nothing is fetched "
+                      "for a training of it any more, a model that it trained and that had no test yet can never be published, "
+                      "and whoever left it must leave the new one too. First stop a training of it that runs, and delete a "
+                      "download for it: that one could still be trained on for a day")
     days = (bucket.read_json("stats/rules.json") or {}).get("training_notice_days")
     if type(days) is not int or days < NOTICE_DAYS:
         raise Refused(f"the site's rules (stats/rules.json) do not give people at least {NOTICE_DAYS} days between the "
                       "notice and the training (training_notice_days), so the site that runs cannot send it yet")
     record = {"series": series, "opened_at": stamp(now), "starts_at": stamp(now + datetime.timedelta(days=days))}
+    if last is not None and "ended_at" not in last:  # first: if this stops half-way, there is no series, and never two
+        put(bucket, f"trainings/{last['series']}.json", {**last, "ended_at": stamp(now)})
     put(bucket, f"trainings/{series}.json", record)
     return record
+
+
+def check_no_open_test(bucket, now):
+    """Raises Refused while a model test is open. What is stored about people in one that was closed or published is not read."""
+    invited = invitations(bucket)
+    for name in test_names(bucket):
+        if any(read(bucket, f"model-tests/{name}-{end}.json") is not None for end in ("published", "closed")):
+            continue
+        try:
+            test = read_test(bucket, name, invited)
+        except Refused as refused:
+            raise Refused(f"the model test {name} cannot be read, so it may be open: {refused}. Bring that object back, or end "
+                          f"the test (close --test {name} --early): its model can then never be published") from None
+        if test.stopped():
+            continue
+        if test.problem():
+            say = f"{test.problem()}, so the site cannot end it: close it (close --test {name} --early)"
+        elif test.verdict(now) == "yes":
+            say = ("Everyone said yes to its model. Publish it and note that (published), or close the test: then this model "
+                   "can never be published")
+        else:
+            say = ("The site ends it once its outcome is a no and nobody has time left, and it waits for answers that are "
+                   "missing")
+        raise Refused(f"the model test {name} is not over, and there is only one series of trainings at a time. {say}")
 
 
 def announced(bucket, series, now):
@@ -584,8 +667,9 @@ def announced(bucket, series, now):
         notified += bool(mails.get("notified_at"))
         counts[why_not(bucket, volunteer, record, now)] += 1
     started = time_of(record["starts_at"]) <= now
-    return [f"The series {series} was announced on {record['opened_at']}. Its first training {'could' if started else 'can'} "
-            f"start on {record['starts_at']}. After {stamp(start_by(record))} it is too late for it: announce a new series.",
+    over = why_over(bucket, record)
+    return [*([f"This series is over: {over}."] if over else []), f"The series {series} was announced on {record['opened_at']}. Its first training {'could' if started else 'can'} "
+            f"start on {record['starts_at']}. After {stamp(start_by(record))} it is too late for it.",
             f"People with accepted recordings whose account and invitation stand: {sum(counts.values())}. Notified by "
             f"e-mail: {notified}.",
             f"In the series as things are now: {counts[None]}. Left out by themselves: {counts['left']}. Paused: "
@@ -753,7 +837,7 @@ def list_open(tests, now):
 
 
 VERDICT_PROBLEM = {
-    "no": "the verdict of the model test {name} is \"no\": this model is never published",
+    "no": "the verdict of the model test {name} is \"no\": this model may not be published",
     "open": "the verdict of the model test {name} is still open: not everyone has said yes to this file, or somebody's "
             "days are not over yet"}
 
@@ -812,15 +896,25 @@ def note_published(bucket, name, now):
     return "Noted. The site tells everyone in the model at its next daily step."
 
 
-def close(bucket, name, now):
-    """Ends a test: its model is not published, or was taken down. Returns what to say."""
-    test = read_test(bucket, name)
+def close(bucket, name, now, early=False):
+    """
+    Ends a test: its model is not published, or was taken down. Returns what to say. early: also while people in it still
+    have time, or when something stored about them cannot be read.
+    """
+    if early and name in test_names(bucket):
+        published, closed = (read(bucket, f"model-tests/{name}-{end}.json") for end in ("published", "closed"))
+        test = ModelTest(name, {}, published, closed, [])
+    else:
+        test = read_test(bucket, name)
     if test.closed is not None:
         return f"This test is closed already, since {test.closed.get('at')}."
-    until = test.too_new(now) if test.published is None else None
-    if until:
-        raise Refused(f"somebody said no less than {HOURS_TO_CHANGE_A_NO} hours ago, and can still change it: close the test "
-                      f"after {stamp(until)}. Its model cannot be published meanwhile")
+    if test.published is None and not early and not test.stopped():
+        days = (bucket.read_json("stats/rules.json") or {}).get("model_test_days")
+        left = test.time_left(now, days if type(days) is int and days > 0 else TEST_DAYS)
+        if left:
+            raise Refused(f"people in this test who still have time to listen and answer: {len(left)}. Close it after "
+                          f"{stamp(max(left))}. A no does not end a test. Only if the model must go for another reason (a "
+                          "breach, or the end of the project), add --early")
     put(bucket, f"model-tests/{name}-closed.json", {"at": stamp(now)})
     after = "\"python -m quenya_tts.volunteers check --runs <your runs folder>\" deletes the model file on this computer."
     if test.published is not None:
@@ -888,9 +982,9 @@ def take_down_notices(tests, now, records=()):
 def remove_ended(tests, paths, now):
     """
     Deletes the model files among `paths` that will never be published: the test of that exact file ended without
-    everyone's yes, or somebody took their yes back. The file of a published model stays until its test is
-    closed (take_down_notices says what to do and by when). After a "no" that the site can still see change, the file
-    stays too, and a line says so.
+    everyone's yes. The file of a published model stays until its test is closed (take_down_notices says what to do and
+    by when). After a no or a yes taken back in a test that is not over, the file stays too, and a line says so: that
+    person can still change it.
     """
     from quenya_tts.toucan import file_sha256
     for path in paths if tests else ():
@@ -903,9 +997,7 @@ def remove_ended(tests, paths, now):
             if test.published is not None:
                 over, why = test.closed is not None, "it was taken down"
             else:
-                back = any(record.get("answer") == "taken_back" for record in test.taken_back())
-                over = test.stopped() or back
-                why = "a yes to it was taken back" if back else "its test ended without a yes from everyone"
+                over, why = test.stopped(), "its test ended without a yes from everyone"
             if over:
                 os.remove(path)
                 print(f"!!! deleted {path}: {why} (model test {test.name}). Delete every other copy of it too, also on "
@@ -913,8 +1005,8 @@ def remove_ended(tests, paths, now):
                 break
             if test.published is None and test.verdict(now) == "no":
                 print(f"!!! {path}: do not publish it. The verdict of the model test {test.name} is \"no\". The site ends "
-                      f"the test at its daily step, once a no is {HOURS_TO_CHANGE_A_NO} hours old or somebody's time is over: "
-                      "run this again after that, and the file is deleted")
+                      "the test at its daily step, once nobody in it has time left: run this again after that, and the "
+                      "file is deleted")
 
 
 # ---- The commands ----
@@ -929,10 +1021,13 @@ def main():
         found = commands.add_parser(name, help=text, description=text)
         for option, meaning in options.items():
             found.add_argument(f"--{option}", required=True, help=meaning)
+        return found
     series, test = "the name of the series of trainings", "the name of the model test, as \"open\" gave it"
     release = "the folder that quenya_tts.publish made, with the training.json of its run one folder above it"
     command("announce", "announce a new series of trainings: the site e-mails the notice to everyone with accepted "
-                        "recordings, and nothing of the series is trained before its first day", series=series)
+                        "recordings, and nothing of the series is trained before its first day. There is only one series "
+                        "at a time", series=series).add_argument(
+        "--replace", action="store_true", help="end the series before, although no model of it was published")
     command("announced", "how many people got the notice about a series, left their recordings out, or are paused",
             series=series)
     command("open", "open the model test of a release that passed both automatic checks: the site asks everyone whose "
@@ -942,14 +1037,16 @@ def main():
     command("may-publish", "whether this exact model file may be published now: exit code 1 unless everything holds",
             release=release)
     command("published", "note that the model of a test was published", test=test)
-    command("close", "end a model test: its model is not published, or was taken down", test=test)
+    command("close", "end a model test: its model is not published, or was taken down", test=test).add_argument(
+        "--early", action="store_true", help="also while people in the test still have time: only for a model that must go "
+                                             "for another reason than an answer, such as a breach or the end of the project")
     args = parser.parse_args()
 
     bucket = volunteers.Bucket.from_environment(args.bucket)
     now = datetime.datetime.now(datetime.timezone.utc)
     try:
         if args.command == "announce":
-            record = announce(bucket, args.series, now)
+            record = announce(bucket, args.series, now, args.replace)
             print(f"The series {args.series} is announced. Its first training can start on {record['starts_at']}. The site "
                   "e-mails people the notice at its next daily step, and they do not have to do anything. Look at the "
                   f"numbers before you train: python -m quenya_tts.model_tests announced --series {args.series}")
@@ -977,7 +1074,7 @@ def main():
         elif args.command == "published":
             print(note_published(bucket, args.test, now))
         else:
-            print(close(bucket, args.test, now))
+            print(close(bucket, args.test, now, args.early))
     except Refused as refused:
         parser.exit(1, f"Refused: {refused}.\n")
 

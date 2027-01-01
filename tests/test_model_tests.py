@@ -170,9 +170,9 @@ class Site(storage.LocalFolders):
         self.put(f"volunteers/{volunteer}/trainings/{series}/mails.json", {
             "notified_at": model_tests.stamp(at or self.ANNOUNCED)})
 
-    def announce(self, people=None, series="s1", at=None):
+    def announce(self, people=None, series="s1", at=None, replace=False):
         """A series, with the notice to these people, or to everybody. Nobody has to do anything."""
-        record = model_tests.announce(self.bucket, series, at or self.ANNOUNCED)
+        record = model_tests.announce(self.bucket, series, at or self.ANNOUNCED, replace)
         for volunteer in self.PEOPLE if people is None else people:
             self.notify(volunteer, at, series)
         return record
@@ -341,9 +341,60 @@ class NoticeTest(Site):
             self.put(f"{place}undated.json", undated)
             self.assertEqual(self.why(self.ONE), "left")
 
+    def test_there_is_only_one_series_at_a_time(self):
+        self.announce()
+        again = (model_tests.announce, self.bucket, "s2")
+        # not before its first day, not while it can be trained, and not silently when its notice is too old either
+        for now in (day(1, 5), day(1, 20), day(6, 1)):
+            self.refused("only one series at a time. With --replace it ends now", *again, now)
+        # the clock of this computer is behind: the new one would be the older one
+        for now in (self.ANNOUNCED, day(1, 3)):
+            self.refused("look at its clock", *again, now, True)
+        self.assertIsNone(self.get("trainings/s2.json"))
+        code, printed = self.command(model_tests, "announce", "--series", "s2", now=day(1, 20))
+        self.assertEqual((code, "--replace" in printed), (1, True))
+        code, printed = self.command(model_tests, "announce", "--series", "s2", "--replace", now=day(1, 20))
+        self.assertEqual(code, 0, printed)
+        # the first one is over, and the second one counts once its own first day has come
+        self.refused("the series s1 is over: the series s2 was announced after it", model_tests.Series, self.bucket, "s1", day(2, 5))
+        self.assertIn("is over", volunteers.training_problem(self.bucket, "s1", now=day(2, 5)))
+        self.refused("can start on", model_tests.Series, self.bucket, "s2", day(1, 21))
+        self.assertEqual(model_tests.Series(self.bucket, "s2", day(2, 5)).name, "s2")
+        self.assertIn("This series is over", model_tests.announced(self.bucket, "s1", day(2, 5))[0])
+        self.assertNotIn("is over", " ".join(model_tests.announced(self.bucket, "s2", day(2, 5))))
+        # the first one does not come back when the record of the second one is lost
+        self.assertEqual(self.get("trainings/s1.json")["ended_at"], model_tests.stamp(day(1, 20)))
+        self.bucket.delete("trainings/s2.json")
+        self.refused("s1 is over: another one was announced on 2027-01-20", model_tests.Series, self.bucket, "s1", day(2, 5))
+        self.assertIn("is over", volunteers.training_problem(self.bucket, "s1", now=day(2, 5)))
+        self.assertEqual(model_tests.announce(self.bucket, "s3", day(2, 5))["series"], "s3")  # nothing is left to replace
+
+    def test_an_announcement_that_stops_half_way_leaves_no_series_and_never_two(self):
+        self.announce()
+        write = self.bucket.write
+        def fails(key, *args):
+            if key == "trainings/s2.json":
+                raise OSError("no connection")
+            return write(key, *args)
+        self.bucket.write = fails
+        with self.assertRaises(OSError):
+            model_tests.announce(self.bucket, "s2", day(1, 20), True)
+        self.bucket.write = write
+        self.refused("s1 is over", model_tests.Series, self.bucket, "s1", day(1, 21))
+        self.assertEqual(model_tests.announce(self.bucket, "s2", day(1, 21))["series"], "s2")
+
+    def test_a_series_whose_record_is_unclear_could_be_the_last_one(self):
+        self.announce()
+        for damaged in ({"series": "s2"}, {"series": "s3", "opened_at": "2027-01-05T06:00:00Z", "starts_at": "2027-01-19T06:00:00Z"}):
+            self.put("trainings/s2.json", damaged)
+            for call in ((model_tests.Series, self.bucket, "s1", self.TRAINED), (model_tests.announce, self.bucket, "s4", day(3, 1), True)):
+                self.refused("trainings/s2.json in the storage cannot be used", *call)
+        self.bucket.delete("trainings/s2.json")
+        self.assertEqual(model_tests.Series(self.bucket, "s1", self.TRAINED).name, "s1")
+
     def test_a_choice_is_about_one_series_only(self):
         self.announce()
-        self.announce(series="s2", at=day(3, 1))
+        self.announce(series="s2", at=day(3, 1), replace=True)
         self.choose(self.ONE, "out", day(3, 2), series="s2")
         self.choose(self.PEOPLE[1], "out")
         self.assertEqual([self.why(one, day(3, 20), series="s2") for one in self.PEOPLE[:2]], ["left", None])
@@ -424,7 +475,7 @@ class NoticeTest(Site):
         self.assertIsNone(self.why(self.ONE))
 
     def test_a_restore_of_the_storage_neither_ends_nor_starts_a_pause(self):
-        # it leaves out the invitations to the model tests (restore in the site's mirror.js)
+        # it takes the invitations to the model tests away (restore in the site's mirror.js)
         self.announce()
         place = self.silent()
         self.bucket.delete(f"{place}invited.json")
@@ -445,7 +496,7 @@ class NoticeTest(Site):
         self.assertEqual(code, 0, printed)
         self.assertEqual(printed, (
             "The series s1 was announced on 2027-01-04T06:00:00.000+00:00. Its first training can start on "
-            "2027-01-18T06:00:00.000+00:00. After 2027-03-19T06:00:00.000+00:00 it is too late for it: announce a new series.\n"
+            "2027-01-18T06:00:00.000+00:00. After 2027-03-19T06:00:00.000+00:00 it is too late for it.\n"
             "People with accepted recordings whose account and invitation stand: 6. Notified by e-mail: 4.\n"
             "In the series as things are now: 3. Left out by themselves: 1. Paused: 1. No notice in time yet: 1.\n"))
         self.put(f"volunteers/{self.ONE}/ended.json", {"ended_at": "2027-01-11T00:00:00Z"})
@@ -481,11 +532,34 @@ class NoticeTest(Site):
         self.assertIn("is too old", volunteers.training_problem(self.bucket, "s1", now=day(3, 20)))
         # a training is repeated at most as long after its model test was closed, and a test can be opened meanwhile
         _, test = self.with_test({self.ONE: "no"})
-        model_tests.close(self.bucket, test, day(1, 30))
+        model_tests.close(self.bucket, test, day(1, 30), early=True)
         model_tests.Series(self.bucket, "s1", day(3, 31), test)
         self.refused("could start until 2027-03-31", model_tests.Series, self.bucket, "s1", day(3, 31) + second, test)
         late = self.release(self.PEOPLE[1:], name="late", weights=b"late")
         self.assertEqual(model_tests.open_test(self.bucket, late, "s1", day(4, 15))["volunteers"], 5)
+
+
+    def test_after_a_restore_a_series_without_its_record_counts_for_nothing(self):
+        # the site's restore (src/mirror.js) deletes the record of every series without a published model, and the
+        # invitations to its tests. The notes and choices of the volunteers stay
+        self.announce()
+        self.choose(self.ONE, "out", day(1, 25))  # after the training
+        folder, test = self.with_test()
+        self.bucket.delete("trainings/s1.json")
+        for key in self.keys("/invited.json"):
+            self.bucket.delete(key)
+        self.refused("announce it first", model_tests.Series, self.bucket, "s1", self.OVER, test)
+        self.assertIn("announce it first", volunteers.training_problem(self.bucket, "s1", now=self.OVER))
+        other = self.release(name="other", weights=b"other")
+        self.refused("announce it first", model_tests.open_test, self.bucket, other, "s1", self.OVER)
+        self.refused("Use another name", model_tests.announce, self.bucket, "s1", self.OVER)
+        # everybody had said yes, and a no may be lost: the outcome is no for good, and the test can be closed at once
+        self.assertEqual(self.verdict(test), "no")
+        self.assertEqual(self.command(model_tests, "may-publish", "--release", folder)[0], 1)
+        self.assertEqual(self.command(model_tests, "close", "--test", test, now=day(2, 1))[0], 0)
+        # the next series starts afresh
+        self.announce(series="s2", at=day(3, 1))
+        self.assertIsNone(model_tests.Series(self.bucket, "s2", day(3, 15)).problem(self.ONE))
 
 
 class TrainingDownloadTest(Site):
@@ -625,14 +699,70 @@ class TrainingDownloadTest(Site):
         self.answer(test, kept, "no", at=day(2, 2), keep=True)
         self.answer(test, back, "taken_back", at=day(2, 3))
         self.mail(test, closed_at=model_tests.stamp(self.OVER))
-        self.announce(series="s2", at=day(3, 1))
+        # a repeat of the series uses nobody who did not say yes to its model
+        repeat = model_tests.Series(self.bucket, "s1", day(3, 1), test)
+        self.assertEqual([one for one in self.PEOPLE if repeat.problem(one) is None], [yes])
+        self.announce(series="s2", at=day(3, 1), replace=True)
         self.answer(test, again, "no", at=day(3, 2), keep=True, unanswered=True)  # "Use my recordings again"
         following = model_tests.Series(self.bucket, "s2", day(3, 15))
         self.assertIn("are paused", following.problem(silent))
         self.assertEqual([one for one in self.PEOPLE if following.problem(one) is None], [no, kept, again, back, yes])
-        # but not in a repeat of the series whose model they did not say yes to
-        repeat = model_tests.Series(self.bucket, "s1", day(3, 15), test)
-        self.assertEqual([one for one in self.PEOPLE if repeat.problem(one) is None], [yes])
+        # and the series before is not repeated any more
+        self.refused("s1 is over", model_tests.Series, self.bucket, "s1", day(3, 15), test)
+
+    def test_no_new_series_while_a_model_test_is_open(self):
+        self.announce()
+        other = self.release(name="other", weights=b"other")
+        _, test = self.with_test({self.ONE: "no"})
+        new = (model_tests.announce, self.bucket, "s2")
+        for replace in (False, True):  # a no does not end it
+            self.refused(f"the model test {test} is not over", *new, day(2, 2), replace)
+        self.answer(test, self.ONE, "yes", at=day(2, 3))
+        self.assertEqual(self.verdict(test), "yes")
+        self.refused("Everyone said yes to its model", *new, self.OVER, True)
+        # published: then the series is over, and nothing has to be replaced
+        records = dict(self.bucket.client.objects)
+        self.assertIn("Noted", model_tests.note_published(self.bucket, test, self.OVER))
+        self.assertEqual(model_tests.announce(self.bucket, "s2", self.OVER)["series"], "s2")
+        # not published, and closed: the series could be repeated, so its end has to be said
+        self.bucket.client.objects.clear()
+        self.bucket.client.objects.update(records)
+        model_tests.close(self.bucket, test, self.OVER)
+        self.refused("With --replace", *new, self.OVER)
+        self.assertEqual(model_tests.announce(self.bucket, "s2", self.OVER, True)["series"], "s2")
+        # what is damaged in a test that is over keeps nothing from going on
+        self.put(f"volunteers/{self.ONE}/model-tests/{test}/heard.json", b"[]")
+        self.assertEqual(model_tests.announce(self.bucket, "s3", day(2, 24), True)["series"], "s3")
+        # a model that was trained for it before gets no test any more
+        self.refused("s1 is over", model_tests.open_test, self.bucket, other, "s1", self.OVER)
+
+    def test_a_test_that_cannot_be_read_or_ended_by_the_site_says_the_way_out(self):
+        self.announce()
+        _, test = self.with_test()
+        records = dict(self.bucket.client.objects)
+        new = (model_tests.announce, self.bucket, "s2", day(8, 1), True)
+        place = f"volunteers/{self.ONE}/model-tests/{test}/heard.json"
+        record = self.get(f"model-tests/{test}.json")
+        for key, value in ((place, b"[]"), (f"model-tests/{test}.json", {**record, "opened_at": None})):
+            self.bucket.client.objects.clear()
+            self.bucket.client.objects.update(records)
+            self.put(key, value)
+            self.refused(f"close --test {test} --early", *new)
+            self.assertEqual(self.command(model_tests, "close", "--test", test, "--early", now=day(8, 1))[0], 0)
+            self.assertEqual(model_tests.announce(*new[1:])["series"], "s2")
+        self.refused("there is no model test", model_tests.close, self.bucket, "nothing", day(8, 1), True)
+
+    def test_a_download_gets_no_mark_when_another_series_was_announced_meanwhile(self):
+        self.announce()
+        download = volunteers.download
+        def meanwhile(*args):
+            found = download(*args)
+            model_tests.announce(self.bucket, "s2", self.TRAINED, True)
+            return found
+        with mock.patch.object(volunteers, "download", meanwhile):
+            code, printed, gate = self.fetch("--series", "s1")
+        self.assertEqual((code, gate), (1, None))
+        self.assertIn("the series s1 is over", printed)
 
     def test_whoever_still_had_time_when_the_test_closed_stays_in(self):
         self.announce()
@@ -640,7 +770,7 @@ class TrainingDownloadTest(Site):
         _, test = self.with_test({no: "no", waiting: None, unasked: None, unclear: None, over: None, kept: None})
         self.answer(test, kept, "no", at=day(1, 31), keep=True)
         closed = model_tests.stamp(day(1, 30))
-        self.mail(test, closed_at=closed)  # one early no closed it for all
+        self.mail(test, closed_at=closed)  # closed early, after somebody's invitation was ended, say
         place = lambda volunteer: f"volunteers/{volunteer}/model-tests/{test}/mails.json"
         self.put(place(unasked), {"closed_at": closed})
         self.put(place(unclear), {**self.get(place(unclear)), "closes_at": "soon"})
@@ -659,7 +789,7 @@ class TrainingDownloadTest(Site):
         self.assertIsNone(model_tests.Series(self.bucket, "s1", day(2, 1), test).problem(waiting))
         self.assertIsNotNone(model_tests.Series(self.bucket, "s1", day(3, 25), test).problem(waiting))
 
-    def test_after_one_early_no_the_others_are_trained_on_and_asked_again(self):
+    def test_after_a_test_that_was_closed_early_the_others_are_trained_on_and_asked_again(self):
         self.announce()
         _, test = self.with_test({self.ONE: "no", **dict.fromkeys(self.PEOPLE[1:])})
         self.mail(test, closed_at=model_tests.stamp(day(1, 30)))
@@ -711,7 +841,7 @@ class TrainingDownloadTest(Site):
         look = lambda without: model_tests.Series(self.bucket, "s1", self.OVER, without)
         self.refused("everyone said yes to the model", look, test)
         self.answer(test, self.ONE, "no", at=day(2, 22))
-        self.refused("not over yet", look, test)  # until the site closes it, they can still change their mind
+        self.refused("once nobody in it has time left", look, test)
         model_tests.close(self.bucket, test, self.OVER)
         self.refused("there is no model test 't2'", look, "t2")
         self.refused("say which test", look, None)
@@ -729,11 +859,11 @@ class TrainingDownloadTest(Site):
     def test_someone_who_said_no_in_any_test_of_the_series_stays_out(self):
         self.announce()
         _, first = self.with_test({self.ONE: "no"})
-        model_tests.close(self.bucket, first, day(1, 30))
+        model_tests.close(self.bucket, first, day(1, 30), early=True)
         # the training repeated without them: everybody said yes, and it was closed for another reason
         folder = self.release(self.PEOPLE[1:], name="second", weights=b"second")
         second = model_tests.open_test(self.bucket, folder, "s1", day(1, 31))["test"]
-        model_tests.close(self.bucket, second, self.OVER)
+        model_tests.close(self.bucket, second, self.OVER, early=True)
         for test in (first, second):
             series = model_tests.Series(self.bucket, "s1", self.OVER, test)
             self.assertIsNotNone(series.problem(self.ONE), test)
@@ -932,7 +1062,7 @@ class OpenTest(Site):
         folder = self.release(name="other", weights=b"trained at the same time")
         _, test = self.with_test({self.ONE: "no"})
         self.refused("is not over yet", self.open, folder)
-        model_tests.close(self.bucket, test, day(1, 30))
+        model_tests.close(self.bucket, test, day(1, 30), early=True)
         self.refused("an earlier test of it", self.open, folder, now=day(1, 31))
         without = self.release(self.PEOPLE[1:], name="without", weights=b"without them")
         self.assertEqual(self.open(without, now=day(1, 31))["volunteers"], 5)
@@ -1133,34 +1263,85 @@ class PublicationTest(Site):
             for command in ("close", "published", "status"):
                 self.assertEqual(self.command(model_tests, command, "--test", name)[0], 1, (command, name))
 
-    def test_a_test_is_closed_for_a_no_only_when_it_can_no_longer_be_changed(self):
-        _, test = self.with_test({self.ONE: None})
-        self.answer(test, self.ONE, "no", at=day(2, 1))
-        code, printed = self.command(model_tests, "close", "--test", test, now=day(2, 2, hour=5))
-        self.assertEqual(code, 1)
-        self.assertIn("close the test after 2027-02-02T06:00:00.000+00:00", printed)
-        self.assertNamesNobody(printed)
+    def test_a_test_is_closed_only_when_nobody_has_time_left(self):
+        _, test = self.with_test({self.ONE: "no", self.PEOPLE[1]: None})
+        longer = f"volunteers/{self.PEOPLE[1]}/model-tests/{test}/mails.json"
+        self.put(longer, {**self.get(longer), "closes_at": "2027-02-25T06:00:00Z"})
+        for now, count in ((day(1, 29), 6), (day(2, 21), 6), (day(2, 22), 1), (day(2, 25, hour=5), 1)):
+            code, printed = self.command(model_tests, "close", "--test", test, now=now)
+            self.assertEqual(code, 1, now)
+            self.assertIn(f"still have time to listen and answer: {count}. Close it after 2027-02-25T06:00:00.000+00:00", printed)
+            self.assertNamesNobody(printed)
         self.assertEqual(self.keys("-closed"), [])
-        # the choice to keep the recordings is a newer record, and no new no
-        self.answer(test, self.ONE, "no", at=day(2, 1, hour=20), keep=True)
-        # a second no does not make the first one wait longer; and a test that is over anyway needs no waiting
-        self.answer(test, self.PEOPLE[1], "no", at=day(2, 2, hour=5))
+        self.assertEqual(self.command(model_tests, "close", "--test", test, now=day(2, 25))[0], 0)
+
+    def test_nobody_has_more_than_twice_the_days_from_the_opening_of_the_test(self):
+        _, test = self.with_test({self.ONE: "no", self.PEOPLE[1]: None})
+        longer = f"volunteers/{self.PEOPLE[1]}/model-tests/{test}/mails.json"
+        self.put(longer, {**self.get(longer), "closes_at": "2027-09-01T06:00:00Z"})  # the site gives days back again and again
+        latest = model_tests.time_of(self.get(f"model-tests/{test}.json")["opened_at"]) + datetime.timedelta(days=60)
+        code, printed = self.command(model_tests, "close", "--test", test, now=latest - datetime.timedelta(seconds=1))
+        self.assertEqual(code, 1)
+        self.assertIn(f"answer: 1. Close it after {model_tests.stamp(latest)}", printed)
+        self.assertEqual(self.command(model_tests, "close", "--test", test, now=latest)[0], 0)
+
+    def test_everyones_yes_does_not_end_their_time_either(self):
+        _, test = self.with_test()
+        self.assertIn("still have time to listen and answer: 6.", self.command(model_tests, "close", "--test", test, now=day(2, 1))[1])
+        self.assertEqual(self.keys("-closed"), [])
+
+    def test_a_model_that_must_go_is_closed_early(self):
+        _, test = self.with_test({self.ONE: None})
+        code, printed = self.command(model_tests, "close", "--test", test, now=day(2, 1))
+        self.assertEqual(code, 1)
+        self.assertIn("--early", printed)
+        code, printed = self.command(model_tests, "close", "--test", test, "--early", now=day(2, 1))
+        self.assertEqual(code, 0, printed)
+        self.assertIn("never published", printed)
+        self.assertEqual(self.get(f"model-tests/{test}-closed.json"), {"at": "2027-02-01T06:00:00.000+00:00"})
+        # whoever still had time did not fail to answer
+        self.assertIsNone(model_tests.Series(self.bucket, "s1", self.OVER, test).problem(self.ONE))
+
+    def test_whoever_has_no_readable_end_has_their_days_from_the_opening_of_the_test(self):
+        _, test = self.with_test({self.ONE: "no", self.PEOPLE[1]: None})
+        self.mail(test, closes_at="2027-02-01T06:00:00Z")
+        place, name = f"volunteers/{self.PEOPLE[1]}/model-tests/{test}/mails.json", f"model-tests/{test}.json"
+        kept, record = dict(self.bucket.client.objects), self.get(name)
+        close = lambda now: self.command(model_tests, "close", "--test", test, now=now)
+        for mails in ({}, {"opened_at": "2027-01-23T06:00:00Z", "closes_at": "soon"}):
+            # 30 days when the site's rules do not say how many, or say nothing that can be used
+            for days, over in ((None, day(2, 21)), ("20", day(2, 21)), (0, day(2, 21)), (True, day(2, 21)), (20, day(2, 11))):
+                with self.subTest(mails=mails, days=days):
+                    self.put("stats/rules.json", {"model_test_days": days})
+                    self.put(place, mails)
+                    code, printed = close(over - datetime.timedelta(seconds=1))
+                    self.assertEqual(code, 1)
+                    self.assertIn(f"answer: 1. Close it after {model_tests.stamp(over)}", printed)
+                    self.assertEqual(close(over)[0], 0)
+                    self.bucket.client.objects = dict(kept)
+        # not even the opening of the test can be read: nothing keeps it open
+        self.bucket.delete(place)
+        self.put(name, {**record, "opened_at": "then"})
+        self.assertEqual(close(day(2, 1))[0], 0)
+
+    def test_a_test_that_is_over_already_is_closed_without_waiting(self):
+        _, test = self.with_test()
         kept = dict(self.bucket.client.objects)
-        self.assertEqual(self.command(model_tests, "close", "--test", test, now=day(2, 2))[0], 0)
-        self.bucket.client.objects = dict(kept)
-        self.erase(self.PEOPLE[2], day(2, 1))
-        self.assertEqual(self.command(model_tests, "close", "--test", test, now=day(2, 1, hour=7))[0], 0)
-        # somebody else's time ran out: the model cannot be published whatever becomes of the no
-        self.bucket.client.objects = dict(kept)
-        for key in self.keys(f"/{self.PEOPLE[2]}/model-tests/{test}/answers/"):
-            self.bucket.delete(key)
-        self.mail(test, closes_at="2027-02-01T06:30:00Z")
-        self.assertEqual(self.command(model_tests, "close", "--test", test, now=day(2, 1, hour=7))[0], 0)
+        for case, change in {
+                "a deleted account": lambda: self.erase(self.ONE, day(2, 1)),
+                "an ended invitation": lambda: self.put(f"volunteers/{self.ONE}/ended.json", {
+                    "ended_at": "2027-02-01T00:00:00Z"}),
+                "closed by the site": lambda: self.mail(test, closed_at="2027-02-01T06:00:00Z")}.items():
+            with self.subTest(case=case):
+                change()
+                self.assertEqual(self.command(model_tests, "close", "--test", test, now=day(2, 1, hour=7))[0], 0)
+                self.bucket.client.objects = dict(kept)
 
     def test_a_published_model_is_taken_down_without_waiting(self):
         _, test = self.with_test()
         model_tests.note_published(self.bucket, test, self.OVER)
         self.answer(test, self.ONE, "taken_back", at=day(3, 1))
+        self.mail(test, closes_at="2027-04-01T06:00:00Z")
         self.assertIn("counts as taken down", self.command(model_tests, "close", "--test", test, now=day(3, 1, hour=7))[1])
 
     def test_list_shows_the_open_tests_and_changes_nothing(self):
@@ -1241,10 +1422,22 @@ class CheckModelsTest(Site):
         self.assertTrue(self.there(other), "another file")
         self.assertNotIn("deleted", self.check(day(2, 3)))
 
-    def test_a_model_goes_at_once_when_a_yes_is_taken_back_before_the_publication(self):
+    def test_a_model_stays_after_a_yes_taken_back_until_the_test_is_over(self):
         folder, test = self.with_test()
         self.answer(test, self.ONE, "taken_back", at=day(2, 1))
-        self.assertIn("a yes to it was taken back", self.check(day(2, 1)))
+        for now in (day(2, 1), day(2, 20)):
+            self.assertIn("do not publish it", self.check(now))
+            self.assertTrue(self.there(folder))
+        kept = dict(self.bucket.client.objects)
+        # they can still change it
+        self.answer(test, self.ONE, "yes", at=day(2, 21))
+        self.assertNotIn("do not publish it", self.check())
+        self.assertEqual(self.verdict(test), "yes")
+        self.assertTrue(self.there(folder))
+        # they did not
+        self.bucket.client.objects = kept
+        self.mail(test, closed_at="2027-02-22T07:00:00Z")
+        self.assertIn("its test ended without a yes from everyone", self.check())
         self.assertFalse(self.there(folder))
 
     def test_silence_until_the_site_has_closed_the_test_deletes_nothing(self):
